@@ -84,11 +84,14 @@ for lib in payload.glob('Microsoft.Web.WebView2.*.dll'):
     shutil.copy2(lib, tests.parent)
 if windows:
     arch = 'x64' if 'ProgramFiles(x86)' in os.environ else 'x86'
-    shutil.copy2(payload / arch / 'MailPanelSQLite.dll', tests.parent)
+    for native in ('MailPanelSQLite.dll', 'WebView2Loader.dll'):
+        shutil.copy2(payload / arch / native, tests.parent)
 else:
     os.environ['HOME'] = str((ROOT / 'build/test-home').resolve())
     Path(os.environ['HOME']).mkdir(exist_ok=True)
 run(*runner, tests, dll)
+if '--test-only' in sys.argv:
+    sys.exit(0)
 run(makensis, ('/V2' if windows else '-V2'), 'setup/MailPanel.nsi')
 artifact = Path(f'dist/MailPanel-{version["app"]}-Setup.exe')
 digest = hashlib.sha256(artifact.read_bytes()).hexdigest()

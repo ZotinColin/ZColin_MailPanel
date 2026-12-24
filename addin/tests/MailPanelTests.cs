@@ -10,7 +10,7 @@ using System.Xml.Linq;
 using Microsoft.Win32;
 using ZColin.MailPanel;
 
-internal static class MailPanelTests
+internal static partial class MailPanelTests
 {
     private static int checks;
     private static void Check(bool ok,string message)
@@ -40,6 +40,7 @@ internal static class MailPanelTests
             Index(temp);
             if (Environment.GetEnvironmentVariable("MAILPANEL_STA_TEST")=="1") Pump(temp);
             Installation(temp,dll);
+            if (Environment.GetEnvironmentVariable("MAILPANEL_WEBVIEW_TEST")=="1") WindowsPanels(temp);
             Console.WriteLine("PASS: "+checks+" checks · ribbon, OOM projections, drafts, MSG, SQLite FTS, installation and rollback");
         }
         finally {Directory.Delete(temp,true);}
@@ -59,6 +60,10 @@ internal static class MailPanelTests
         }
         Check(addin.GetCustomUI("Microsoft.Outlook.Contact")=="","unrelated contexts");
         Check(typeof(Connect).GUID==new Guid(Maintenance.Clsid),"CLSID matches");
+        var area=new System.Drawing.Size(800,600);
+        Check(PanelFrame.BorderAt(new System.Drawing.Point(0,0),area,4)==13 &&
+            PanelFrame.BorderAt(new System.Drawing.Point(799,599),area,4)==17 &&
+            PanelFrame.BorderAt(new System.Drawing.Point(200,200),area,4)==1,"frame resize edges");
         var lifecycle=typeof(Connect).GetInterfaceMap(typeof(IDTExtensibility2));
         Check(lifecycle.TargetMethods.Select(m=>m.Name).SequenceEqual(new[]{
             "OnConnection","OnDisconnection","OnAddInsUpdate","OnStartupComplete","OnBeginShutdown"}),"Office lifecycle order");

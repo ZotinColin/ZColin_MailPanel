@@ -50,8 +50,8 @@ jobs:
           适用于 Windows 10/11 的经典 Outlook（x86 或 x64），需 .NET Framework 4.8 和 WebView2 运行时。
           退出 Outlook 后运行安装包。重启 Outlook，在“开始”或“搜索”选项卡打开 MailPanel。
 
-          - 跨邮箱与 PST 检索，预览正文、打开或另存附件、批量导出 MSG。
-          - 右键单封邮件即可克隆成草稿，按需保留收件人、抄送和密送。
+          - 检索和克隆窗口使用无边框标题栏，改进启动时的黑屏处理。加载异常可直接重试。
+          - 在检索结果里右键目标邮件，或点击预览区右上角的“克隆成草稿”。
           - 安装包未签名。发布前已通过模拟宿主测试，尚未在 Windows 和经典 Outlook 上完成实机验收。
           NOTES
           gh release create "$GITHUB_REF_NAME" "$INSTALLER" "$INSTALLER.sha256" \

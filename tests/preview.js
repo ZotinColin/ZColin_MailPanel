@@ -21,11 +21,18 @@ const previewItems=Array.from({length:34},(_,i)=>{
     folderPath:i%4===3?'归档 / 徒步':'示例邮箱 / 收件箱',senderAddress:user+'@example.invalid',to:'阿树、小溪',cc:'星野',bcc:'',importance:i%7===1?'high':'normal',hasAttachments:!!attachmentNames.length}
 })
 const mockStatus={ready:true,version:'APP_VERSION',stores:[{name:'示例邮箱',id:'1'},{name:'归档',id:'2'}],indexed:24836,total:38,done:38,added:13,updated:2,same:24821,failed:0,lastSync:new Date().toISOString(),next:new Date(Date.now()+300000).toISOString()}
-window.chrome.webview.postMessage=function({action,id,mail,query:q,mails,keep}) {
+window.chrome.webview.postMessage=function({action,id,mail,query:q,mails,keep,command}) {
   let value={}
   const m=mail&&previewItems[mail.entryId]
   switch(action){
-    case 'ready': document.getElementById('keyword').value='徒步';value={status:mockStatus};break
+    case 'ready':
+      document.getElementById('keyword').value='徒步'
+      value=location.hash==='#draft'?{draft:{subject:previewItems[0].subject,counts:{to:2,cc:1,bcc:0},count:2}}:{status:mockStatus}
+      break
+    case 'window':
+      if(command==='maximize')this.dispatchEvent(new MessageEvent('message',{data:{maximized:document.querySelector('[data-command=maximize]').title==='最大化'}}))
+      return
+    case 'displayed':document.body.dataset.displayed='true';return
     case 'search':{
       let items=previewItems.filter(m=>['subject','sender','body','folder','recipients','cc','keyword'].every(k=>!q[k]||({sender:m.senderName+m.senderAddress,recipients:m.to,folder:m.folderPath,keyword:m.subject+m.body+m.senderName+m.senderAddress+m.to+m.cc}[k]||m[k]).toLowerCase().includes(q[k].toLowerCase()))
         &&(!q.store||m.storeId===q.store)&&(!q.importance||m.importance===q.importance)&&(!q.hasAttachments||m.hasAttachments===(q.hasAttachments==='yes'))

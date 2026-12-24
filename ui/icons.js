@@ -1,4 +1,5 @@
 const paths = {
+  minimize:'M4 12h16',maximize:'M5 5h14v14H5z',restore:'M5 9h10v10H5z M9 9V5h10v10h-4',
   search:'M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0',
   calendar:'M4 5h16v16H4z M8 3v4m8-4v4M4 10h16M8 14h2m3 0h2m-7 3h2',
   clip:'M20 11l-8 8a5.6 5.6 0 0 1-8-8l8-8a4 4 0 0 1 5.6 5.6l-8 8a2 2 0 0 1-2.8-2.8l7-7',

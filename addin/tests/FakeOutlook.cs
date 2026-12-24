@@ -6,6 +6,8 @@ using System.Runtime.InteropServices;
 public class FakeDraft
 {
     public int Class=43;
+    public bool Displayed;
+    public void Display(bool modal) { Displayed=true; }
     public bool Sent, Saved, Closed, ReadReceiptRequested=true, OriginatorDeliveryReportRequested=true;
     public string Subject="", SentOnBehalfOfName="previous";
     public FakeCollection ReplyRecipients=new FakeCollection(new FakeRecipient());

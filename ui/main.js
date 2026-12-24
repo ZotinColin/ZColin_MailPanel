@@ -4,7 +4,26 @@ const form=$('#filters'), list=$('#list'), draft=$('#draft'), index=$('#index')
 const inputs=form.elements, bus=window.chrome.webview
 let serial=0, results=[], page=0, current=-1, activeQuery={}, latest={}, sortOld=false
 let searching=false, batch=false, exporting=false, started=false, pendingDraft=null, creating=false
+let preparing=false, standalone=false
 const pending=new Map(), selected=new Set()
+function command(command) {
+  if(!creating)bus.postMessage({action:'window',command})
+}
+function caption(maximized) {
+  const button=$('[data-command=maximize]')
+  button.title=button.ariaLabel=maximized?'还原':'最大化'
+  button.innerHTML=icon(maximized?'restore':'maximize')
+}
+for(const button of $('#captionKeys').children)button.onclick=()=>command(button.dataset.command)
+function bindFrame(data) {
+  caption(data.maximized)
+  if(data.appRegion)document.body.classList.add('drag')
+  else {
+    const title=e=>!e.target.closest('.search,#captionKeys')
+    $('#caption').onmousedown=e=>{if(e.button===0&&title(e))command('drag')}
+    $('#caption').ondblclick=e=>{if(title(e)&&!standalone)command('maximize')}
+  }
+}
 function rpc(action, data={}) {
   return new Promise((resolve,reject)=>{
     const id=++serial
@@ -13,7 +32,9 @@ function rpc(action, data={}) {
   })
 }
 bus.addEventListener('message',({data})=>{
-  if(data.status) return status(data.status)
+  if(data.status) return syncStatus(data.status)
+  if(data.focusSearch) {if(!draft.open&&!index.open)$('#keyword').select();return}
+  if('maximized' in data) return caption(data.maximized)
   if(data.progress) { $('#count').textContent=data.progress; return }
   const task=pending.get(data.id)
   if(!task) return
@@ -52,7 +73,7 @@ function empty(title,text='') {
   $('main').hidden=true;$('#empty').hidden=false
   $('#empty h2').textContent=title;$('#empty p').textContent=text
 }
-function status(s) {
+function syncStatus(s) {
   latest=s
   const health=$('#health')
   health.className=s.running?'sync':s.issue?'issue':s.ready?'ready':''
@@ -130,6 +151,7 @@ function query() {
 form.onsubmit=e=>{e.preventDefault();if(searching)rpc('cancel').catch(error);else search()}
 async function search() {
   if(!latest.ready||searching||exporting) return
+  hideMenu()
   try {
     const q=query()
     q.limit=Number(q.limit)
@@ -158,6 +180,7 @@ $('#order').onclick=()=>{
 function ref(i) {const {entryId,storeId,subject}=results[i];return {entryId,storeId,subject}}
 const size=()=>Number($('#perPage').value)
 function renderPage(keep=false) {
+  hideMenu()
   const start=page*size(), pages=Math.ceil(results.length/size())
   $('#prev').disabled=!page;$('#next').disabled=page>=pages-1;$('#page').textContent=(page+1)+' / '+pages
   const rows=results.slice(start,start+size()).map((m,n)=>{
@@ -183,12 +206,55 @@ function renderPage(keep=false) {
       if(matchMedia('(max-width:760px)').matches) $('main').classList.add('reader')
     }
     row.ondblclick=()=>invoke('open',pos)
+    row.oncontextmenu=e=>{
+      e.preventDefault()
+      if(!batch)openMenu(row,pos,e.clientX,e.clientY)
+    }
     return row
   })
   list.replaceChildren(...rows)
   if(!keep) list.scrollTop=0
   choose(keep?current:start)
 }
+const menu=$('#rowMenu')
+let menuRow=null
+function hideMenu(restore=false) {
+  if(restore)menuRow?.focus({preventScroll:true})
+  menu.hidden=true
+  menuRow=null
+}
+function openMenu(row,pos,x,y) {
+  if(searching||preparing||draft.open)return
+  choose(pos)
+  menuRow=row
+  menu.hidden=false
+  const bounds=row.getBoundingClientRect()
+  if(!x&&!y){x=bounds.left+30;y=bounds.top+24}
+  menu.style.left=Math.max(4,Math.min(x,innerWidth-menu.offsetWidth-6))+'px'
+  menu.style.top=Math.max(4,Math.min(y,innerHeight-menu.offsetHeight-6))+'px'
+  menu.firstElementChild.focus({preventScroll:true})
+}
+menu.onclick=e=>{
+  const button=e.target.closest('button')
+  if(!button||!menuRow)return
+  const pos=Number(menuRow.dataset.pos)
+  hideMenu(true)
+  invoke(button.dataset.action,pos)
+}
+menu.onkeydown=e=>{
+  if(['Escape','Tab'].includes(e.key)){
+    e.preventDefault();e.stopPropagation();hideMenu(true)
+  }
+  if(e.key==='ArrowDown'||e.key==='ArrowUp') {
+    e.preventDefault()
+    const buttons=[...menu.children]
+    buttons[(buttons.indexOf(document.activeElement)+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length].focus()
+  }
+}
+document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target))hideMenu()})
+window.addEventListener('blur',()=>hideMenu())
+window.addEventListener('resize',()=>hideMenu())
+list.onscroll=()=>hideMenu()
 function choose(pos) {
   for(const row of list.children) {
     const on=Number(row.dataset.pos)===pos
@@ -250,6 +316,11 @@ $('#prev').onclick=()=>{page--;renderPage()}
 $('#next').onclick=()=>{page++;renderPage()}
 list.onkeydown=e=>{
   if(e.target.matches('input'))return
+  if(!batch && (e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))) {
+    e.preventDefault()
+    openMenu(list.querySelector('[aria-selected=true]'),current,0,0)
+    return
+  }
   if(e.key==='Enter'){if(matchMedia('(max-width:760px)').matches)$('main').classList.add('reader');else invoke('open')}
   if(!['ArrowUp','ArrowDown'].includes(e.key))return
   e.preventDefault()
@@ -260,11 +331,15 @@ list.onkeydown=e=>{
   choose(pos);list.querySelector('[aria-selected=true]').focus()
 }
 async function invoke(action,pos=current) {
+  const prepare=action==='prepareDraft'
+  if(!results[pos]||preparing||pendingDraft)return
+  if(prepare)preparing=$('#clone').disabled=true
   try {
     const value=await rpc(action,{mail:ref(pos)})
     if(value?.saved)notice('已导出 MSG',value.path)
-    if(action==='prepareDraft') showDraft(value)
+    if(prepare)showDraft(value)
   } catch(e) { error(e) }
+  finally {if(prepare)preparing=$('#clone').disabled=false}
 }
 $('#back').onclick=()=>{$('main').classList.remove('reader');list.querySelector('[aria-selected=true]')?.focus()}
 $('#open').onclick=()=>invoke('open')
@@ -272,7 +347,7 @@ $('#save').onclick=()=>invoke('save')
 $('#clone').onclick=()=>invoke('prepareDraft')
 function showDraft(d) {
   pendingDraft=d
-  $('.summary strong').textContent=d.subject||'（无主题）'
+  $('.summary strong').title=$('.summary strong').textContent=d.subject||'（无主题）'
   $('.summary p').textContent='保留正文'+(d.count?' · '+d.count+' 个附件（含内嵌图片）':'')
   $('.people').replaceChildren(...[['to','收件人'],['cc','抄送'],['bcc','密送']].map(([name,label])=>{
     const row=element('label'), box=element('input')
@@ -280,7 +355,9 @@ function showDraft(d) {
     row.append(box,element('b',label),element('span',d.counts[name]+' 人'));return row
   }))
   $('#draftError').hidden=true
-  draft.showModal();$('#discard').focus()
+  if(standalone)draft.show()
+  else draft.showModal()
+  $('#discard').focus()
 }
 draft.oncancel=e=>{if(creating)e.preventDefault()}
 draft.onclose=()=>{pendingDraft=null;rpc('discard').catch(error)}
@@ -338,6 +415,7 @@ bar.onpointerup=e=>{if(bar.hasPointerCapture(e.pointerId)) split(e.clientX/inner
 bar.ondblclick=()=>split(36)
 bar.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key))split(parseInt(bar.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?-2:2))}
 document.onkeydown=e=>{
+  if(standalone&&e.key==='Escape'&&!creating){draft.close();return}
   if(draft.open||index.open)return
   if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('#keyword').select()}
   if(e.key==='Escape') {
@@ -348,6 +426,12 @@ document.onkeydown=e=>{
   }
 }
 rpc('ready').then(data=>{
-  if(data.draft){document.body.classList.add('standalone');showDraft(data.draft);return}
-  split(data.width||36,false); status(data.status);$('#keyword').focus()
-}).catch(e=>empty('无法打开邮件检索',e.message))
+  standalone=!!data.draft
+  bindFrame(data)
+  if(standalone){document.body.classList.add('standalone');showDraft(data.draft)}
+  else {split(data.width||36,false);syncStatus(data.status);$('#keyword').focus()}
+  bus.postMessage({action:'displayed'})
+}).catch(e=>{
+  empty('无法打开 MailPanel',e.message)
+  bus.postMessage({action:'startupError'})
+})

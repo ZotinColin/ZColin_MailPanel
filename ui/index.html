@@ -9,12 +9,18 @@
 </head>
 <body>
 <form id="filters" autocomplete="off">
-  <header>
+  <header id="caption">
     <h1><span data-icon="logo"></span><span>MailPanel<small>BY ZotinColin</small></span></h1>
+    <strong class="draft-title">克隆成草稿</strong>
     <div class="search">
       <label class="scope"><select name="store" aria-label="检索范围"><option value="">所有邮箱</option></select><span data-icon="down"></span></label>
       <input id="keyword" name="keyword" type="search" placeholder="搜索主题、正文或联系人" aria-label="关键词" maxlength="256">
       <button id="submit" class="primary" disabled><span data-icon="search"></span>搜索</button>
+    </div>
+    <div id="captionKeys" role="group" aria-label="窗口控制">
+      <button type="button" data-command="minimize" data-icon="minimize" title="最小化" aria-label="最小化"></button>
+      <button type="button" data-command="maximize" data-icon="maximize" title="最大化" aria-label="最大化"></button>
+      <button type="button" data-command="close" data-icon="close" title="关闭" aria-label="关闭"></button>
     </div>
   </header>
   <div class="tools">
@@ -79,6 +85,11 @@
     <div class="empty" id="loading" hidden></div>
   </article>
 </main>
+<div id="rowMenu" role="menu" aria-label="邮件操作" hidden>
+  <button role="menuitem" data-action="open"><span data-icon="open"></span>打开原件</button>
+  <button role="menuitem" data-action="prepareDraft"><span data-icon="copy"></span>克隆成草稿</button>
+  <button role="menuitem" data-action="save"><span data-icon="download"></span>导出 MSG</button>
+</div>
 <div class="empty" id="empty"><span data-icon="logo"></span><h2>正在连接 Outlook</h2><p></p></div>
 <div id="statusbar" role="status">
   <button type="button" id="health" aria-label="查看索引状态"><i></i><span>连接中</span><span data-icon="down"></span></button>
