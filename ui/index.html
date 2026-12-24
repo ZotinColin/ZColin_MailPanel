@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-SCRIPT_HASH'; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+  <title>MailPanel · 邮件检索</title>
+  <style>/* main.css */</style>
+</head>
+<body>
+<form id="filters" autocomplete="off">
+  <header>
+    <h1><span data-icon="logo"></span><span>MailPanel<small>BY ZotinColin</small></span></h1>
+    <div class="search">
+      <label class="scope"><select name="store" aria-label="检索范围"><option value="">所有邮箱</option></select><span data-icon="down"></span></label>
+      <input id="keyword" name="keyword" type="search" placeholder="搜索主题、正文或联系人" aria-label="关键词" maxlength="256">
+      <button id="submit" class="primary" disabled><span data-icon="search"></span>搜索</button>
+    </div>
+  </header>
+  <div class="tools">
+    <label class="choice"><span data-icon="calendar"></span><select id="period" aria-label="时间范围">
+      <option value="">全部时间</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="365">近一年</option><option value="custom">自定义日期</option>
+    </select><span data-icon="down"></span></label>
+    <label class="choice"><span data-icon="clip"></span><select name="hasAttachments" aria-label="附件">
+      <option value="">附件不限</option><option value="yes">有附件</option><option value="no">无附件</option>
+    </select><span data-icon="down"></span></label>
+    <label class="choice"><span data-icon="flag"></span><select name="importance" aria-label="重要性">
+      <option value="">重要性不限</option><option value="high">高重要性</option><option value="normal">普通重要性</option><option value="low">低重要性</option>
+    </select><span data-icon="down"></span></label>
+    <button type="button" id="more" aria-controls="advanced" aria-expanded="false"><span data-icon="filter"></span><span>更多筛选</span></button>
+    <label id="limit" hidden>上限<select name="limit"><option value="1000">1,000 封</option><option value="2000">2,000 封</option><option value="5000">5,000 封</option></select></label>
+    <button type="reset" class="subtle">重置</button>
+    <button type="button" class="push" id="batch" disabled><span data-icon="batch"></span>批量导出</button>
+  </div>
+  <div id="dates" hidden><label>开始日期<input name="dateFrom" type="date"></label><label>结束日期<input name="dateTo" type="date"></label></div>
+  <div id="advanced" hidden>
+    <label>发件人<input name="sender" placeholder="姓名或邮件地址"></label>
+    <label>收件人<input name="recipients" placeholder="姓名或邮件地址"></label>
+    <label>抄送<input name="cc" placeholder="姓名或邮件地址"></label>
+    <label>主题<input name="subject" placeholder="主题中的文字"></label>
+    <label>正文<input name="body" placeholder="正文中的文字"></label>
+    <label>文件夹<input name="folder" placeholder="名称或路径"></label>
+  </div>
+</form>
+<div id="selection" hidden>
+  <label><input type="checkbox" id="all"> 全选结果</label><span id="count"></span>
+  <button class="primary push" id="saveBatch" disabled>导出 MSG</button><button id="cancelBatch">取消</button>
+</div>
+<div id="notice" role="status" hidden><details><summary></summary><div></div></details><button data-icon="close" title="关闭"></button></div>
+<main hidden>
+  <section>
+    <div class="list-title"><strong>检索结果</strong><span id="total"></span><button class="push" id="order"><span data-icon="sort"></span><span>最新在前</span></button></div>
+    <div id="list" role="listbox" aria-label="检索结果"></div>
+    <footer>
+      <select id="perPage" aria-label="每页封数"><option value="20">20 封 / 页</option><option value="50">50 封 / 页</option><option value="100">100 封 / 页</option><option value="200">200 封 / 页</option><option value="500">500 封 / 页</option><option value="1000">1000 封 / 页</option></select>
+      <button id="prev" class="push" data-icon="left" title="上一页"></button><span id="page"></span><button id="next" data-icon="right" title="下一页"></button>
+    </footer>
+  </section>
+  <div id="split" tabindex="0" role="separator" aria-label="调整列表宽度" aria-orientation="vertical"></div>
+  <article>
+    <div class="actions">
+      <button id="back" data-icon="left" title="返回检索结果"></button>
+      <div id="path"><span data-icon="folder"></span><span></span></div>
+      <button class="push" id="open"><span data-icon="open"></span>打开原件</button>
+      <button id="save" title="导出为 MSG 文件"><span data-icon="download"></span>导出 MSG</button>
+      <button id="clone" class="accent"><span data-icon="copy"></span>克隆成草稿</button>
+    </div>
+    <div id="details">
+      <h2></h2>
+      <div id="address">
+        <b id="avatar"></b>
+        <div class="sender"><div><strong></strong> <span></span></div><div id="to"></div><div id="cc"></div></div>
+        <time class="push"></time>
+      </div>
+      <div id="files"></div>
+      <div id="warning" hidden></div>
+    </div>
+    <iframe title="邮件正文" sandbox="" referrerpolicy="no-referrer"></iframe>
+    <div class="empty" id="loading" hidden></div>
+  </article>
+</main>
+<div class="empty" id="empty"><span data-icon="logo"></span><h2>正在连接 Outlook</h2><p></p></div>
+<div id="statusbar" role="status">
+  <button type="button" id="health" aria-label="查看索引状态"><i></i><span>连接中</span><span data-icon="down"></span></button>
+  <span id="indexed"></span>
+  <span id="latest"></span>
+  <span class="push" id="matches"></span>
+  <span id="elapsed"></span>
+</div>
+<dialog id="index">
+  <div class="dialogTitle"><h2>本地索引</h2><button data-icon="close" title="关闭"></button></div>
+  <dl></dl><p></p>
+  <div class="dialogFoot"><small></small><button class="primary push" id="refresh"><span data-icon="refresh"></span>立即更新</button></div>
+</dialog>
+<dialog id="draft">
+  <div class="dialogTitle"><h2>克隆成草稿</h2><button data-icon="close" title="关闭"></button></div>
+  <div class="summary"><strong></strong><p></p></div>
+  <h3>保留以下地址</h3>
+  <div class="people"></div>
+  <p id="draftError" role="alert" hidden></p>
+  <div class="dialogFoot"><button id="discard" class="push">取消</button><button class="primary" id="create"><span data-icon="copy"></span>保存并编辑</button></div>
+</dialog>
+<script>/* main.js */</script>
+</body>
+</html>

@@ -1,0 +1,62 @@
+name: 发布 MailPanel
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: 核对标签和生成文件
+        run: |
+          version=$(node -p "require('./internal/buildinfo/version.json').app")
+          test "$GITHUB_REF_NAME" = "v$version"
+          node scripts/prepare-bridge.mjs
+          git diff --exit-code -- addin/BuildInfo.cs
+          echo "INSTALLER=MailPanel-$version-Setup.exe" >> "$GITHUB_ENV"
+
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            mono-mcs libmono-microsoft-csharp4.0-cil libmono-system-windows-forms4.0-cil \
+            libmono-system-web-extensions4.0-cil libmono-system-xml-linq4.0-cil \
+            libgdiplus libsqlite3-0 nsis xvfb xauth
+
+      - name: 编译、测试和检查安装包
+        run: |
+          MAILPANEL_STA_TEST=1 xvfb-run -a python3 scripts/build.py
+          cd dist
+          sha256sum --check "$INSTALLER.sha256"
+          7z t "$INSTALLER"
+          7z x -so "$INSTALLER" '$PLUGINSDIR/LICENSE.txt' | cmp - ../LICENSE
+
+      - name: 发布并校验下载
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          适用于 Windows 10/11 的经典 Outlook（x86 或 x64），需 .NET Framework 4.8 和 WebView2 运行时。
+          退出 Outlook 后运行安装包。重启 Outlook，在“开始”或“搜索”选项卡打开 MailPanel。
+
+          - 跨邮箱与 PST 检索，预览正文、打开或另存附件、批量导出 MSG。
+          - 右键单封邮件即可克隆成草稿，按需保留收件人、抄送和密送。
+          - 安装包未签名。发布前已通过模拟宿主测试，尚未在 Windows 和经典 Outlook 上完成实机验收。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "$INSTALLER" "$INSTALLER.sha256" \
+            --verify-tag --title "ZColin MailPanel $GITHUB_REF_NAME" --notes-file notes.md
+          gh release download "$GITHUB_REF_NAME" --dir verify --pattern "$INSTALLER" --pattern "$INSTALLER.sha256"
+          cmp "$INSTALLER" "verify/$INSTALLER"
+          cd verify
+          sha256sum --check "$INSTALLER.sha256"
