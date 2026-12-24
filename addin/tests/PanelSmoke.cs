@@ -18,7 +18,8 @@ internal static partial class MailPanelTests
     private static bool RoundedWindow(Control control)
     {
         using (var graphics=control.CreateGraphics())
-        using (var buffer=new Region())
+        // An infinite Region maps to a null HRGN on .NET Framework.
+        using (var buffer=new Region(new Rectangle(0,0,1,1)))
         {
             var native=buffer.GetHrgn(graphics);
             try
@@ -65,7 +66,8 @@ internal static partial class MailPanelTests
         var view=panel.Controls.OfType<WebView2>().Single();
         Check(view.Visible && view.CoreWebView2.Source==PanelWindow.PageUrl,"local UI document");
         Check(panel.FormBorderStyle==FormBorderStyle.None,"custom frame");
-        Check(RoundedWindow(panel) && RoundedWindow(view),kind+" native window and WebView corner clipping");
+        Check(RoundedWindow(panel),kind+" native window corner clipping");
+        Check(RoundedWindow(view),kind+" WebView corner clipping");
         Console.WriteLine("WebView2 "+view.CoreWebView2.Environment.BrowserVersionString+" "+kind+" connected");
         return view;
     }

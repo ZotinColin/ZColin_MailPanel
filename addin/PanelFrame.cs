@@ -13,7 +13,7 @@ namespace ZColin.MailPanel
         private const int NcCalcSize=0x83, NcHitTest=0x84, GetMinMaxInfo=0x24, NcLeftDown=0xA1;
         private const int Caption=2;
         private readonly bool resizable;
-        private const int DpiChanged=0x02e0;
+        private const int WmDpiChanged=0x02e0;
         private int edge, radius, dpi=96;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -116,7 +116,7 @@ namespace ZColin.MailPanel
                 return;
             }
             base.WndProc(ref m);
-            if (m.Msg==DpiChanged)
+            if (m.Msg==WmDpiChanged)
             {
                 dpi=(int)(m.WParam.ToInt64()&0xffff);
                 UpdateEdge();
