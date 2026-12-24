@@ -71,15 +71,16 @@ else:
 
 compiler.extend(['-nologo', '-optimize+', '-langversion:5', '-platform:anycpu', '-r:System.Windows.Forms.dll'])
 references = ['-r:Microsoft.CSharp.dll', '-r:System.Drawing.dll', '-r:System.Web.Extensions.dll',
-              '-r:System.Xml.Linq.dll', '-resource:build/panel.html,panel.html']
+              '-r:System.Xml.Linq.dll', '-resource:' + str(Path('build/panel.html')) + ',panel.html']
 references.extend('-r:' + str(f) for f in sorted(payload.glob('Microsoft.Web.WebView2.*.dll')))
 sources = sorted(Path('addin').glob('*.cs'))
 dll = payload / 'ZColin.MailPanel.dll'
 run(*compiler, '-target:library', '-out:' + str(dll), *references, *sources)
-run(*compiler, '-target:winexe', '-out:build/Maintenance.exe', 'setup/Maintenance.cs', 'addin/BuildInfo.cs')
+maintenance = Path('setup/Maintenance.cs')
+run(*compiler, '-target:winexe', '-out:' + str(Path('build/Maintenance.exe')), maintenance, Path('addin/BuildInfo.cs'))
 tests = Path('build/MailPanel.Tests.exe')
 run(*compiler, '-target:exe', '-main:MailPanelTests', '-out:' + str(tests),
-    *(['-define:PORTABLE'] if not windows else []), *references, *sources, 'setup/Maintenance.cs', *sorted(Path('addin/tests').glob('*.cs')))
+    *(['-define:PORTABLE'] if not windows else []), *references, *sources, maintenance, *sorted(Path('addin/tests').glob('*.cs')))
 for lib in payload.glob('Microsoft.Web.WebView2.*.dll'):
     shutil.copy2(lib, tests.parent)
 if windows:
