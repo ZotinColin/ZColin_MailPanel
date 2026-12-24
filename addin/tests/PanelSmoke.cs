@@ -126,10 +126,14 @@ internal static partial class MailPanelTests
             Check(Script(view,"document.querySelector('.summary strong').textContent===document.querySelectorAll('.topic')[2].textContent")=="true",
                 "context menu draft targets clicked result");
             app.Next=new FakeDraft {Recipients=People()};
+            app.Session.DelayDraft=true;
             Script(view,"document.querySelector('.people input[name=cc]').click();document.querySelector('#create').click()");
             Until(()=>app.Next.Displayed,"draft displayed");
             Check(app.Next.Saved && !app.Next.Sent && app.Next.Recipients.Count==1 &&
                 ((FakeRecipient)app.Next.Recipients[1]).Type==2,"result clone keeps only CC");
+            Check(!app.Session.DelayDraft && app.Created==1 && app.Next.Closed && app.Next.Saves==1 && app.Next.BodyFormat==2 &&
+                app.Next.HTMLBody==new FakeMail().Html && app.Session.LastEntry=="new-draft" &&
+                app.Session.LastStore=="draft-store","search clone reopens saved HTML draft");
             Until(()=>Script(view,"!document.querySelector('#draft').open")=="true","draft closed");
             Script(view,"document.querySelector('#clone').click()");
             Until(()=>Script(view,"document.querySelector('#draft').open")=="true","preview draft");
@@ -144,6 +148,18 @@ internal static partial class MailPanelTests
                 Script(dialog,"document.querySelector('#discard').click()");
                 Until(()=>draft.IsDisposed,"standalone cancel");
             }
+            var rich=new FakeMail {BodyFormat=3,Attachments=new FakeCollection(),
+                RTFBody=System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi\b Hello}")};
+            app.Next=new FakeDraft();
+            using (var draft=new PanelWindow(mail,sync,rich))
+            {
+                var dialog=ShowPanel(draft,"standalone RTF");
+                Script(dialog,"document.querySelector('#create').click()");
+                Until(()=>app.Next.Displayed && draft.IsDisposed,"standalone draft opened");
+                Check(app.Next.Saves==1 && app.Next.Closed && app.Next.BodyFormat==3 &&
+                    app.Next.RTFBody.SequenceEqual(rich.RTFBody),"standalone reopens RTF draft");
+            }
+            Console.WriteLine("Verified HTML and RTF draft creation, close and reopen in both WebView2 panels");
         }
     }
 }

@@ -40,9 +40,9 @@ jobs:
           适用于 Windows 10/11 的经典 Outlook（x86 或 x64），需 .NET Framework 4.8 和 WebView2 运行时。
           退出 Outlook 后运行安装包。重启 Outlook，在“开始”或“搜索”选项卡打开 MailPanel。
 
-          - 修复邮件摘要写入索引时出现的 TrimEnd 方法缺失错误，以及附件格式解析的兼容性问题。
-          - 检索和草稿窗口使用圆角外框，最大化时铺满工作区。
-          - 升级后会继续同步，无须删除原有索引。可从底部状态栏选择“立即更新”。
+          - 修复克隆后立即打开草稿时报错的问题。保存后重新读取同一封草稿并打开编辑，邮箱暂未就绪时只重试读取。
+          - 按原邮件格式复制 HTML、RTF 和纯文本正文，保留表格、样式、内嵌图片及附件。Outlook 和检索面板的克隆入口均已更新。
+          - 旧草稿不会被改写。需要恢复格式时，请从原邮件重新克隆。
           - 安装包未签名。已在 Windows 和 WebView2 中使用模拟邮箱验证，尚未在经典 Outlook 中实机验收。
           NOTES
           gh release create "$GITHUB_REF_NAME" "$INSTALLER" "$INSTALLER.sha256" \

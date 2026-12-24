@@ -297,10 +297,11 @@ namespace ZColin.MailPanel
                         break;
                     case "clone":
                         if (saved || source==null) throw new InvalidOperationException("请重新选择原邮件");
-                        dynamic item=mail.Clone(source,r.keep);
+                        SavedDraft created=mail.Clone(source,r.keep);
                         saved=true;
-                        try {item.Display(false);}
-                        catch {MessageBox.Show(this,"草稿已保存，请从 Outlook 草稿箱打开。",Text);}
+                        source=null;
+                        await OpenSavedDraft(created);
+                        if (IsDisposed) return;
                         break;
                     case "discard":source=null; if (standalone) {Close();return;}break;
                     case "save":value=ExportOne(r.mail);break;
@@ -315,6 +316,19 @@ namespace ZColin.MailPanel
                 if (r!=null && r.action=="ready") {Fail(view,standalone?"无法读取邮件，请检查原件和权限。":"无法读取本地设置。");return;}
                 if (!IsDisposed && r!=null) Post(new {id=r.id,error=error.Message});
             }
+        }
+
+        private async Task OpenSavedDraft(SavedDraft created)
+        {
+            // Let Outlook leave the WebView callback and commit. Retry a pending lookup, never Save or Display.
+            foreach (int delay in new[]{200,600})
+            {
+                await Task.Delay(delay);
+                if (IsDisposed) return;
+                try { if (mail.TryOpenDraft(created)) return; }
+                catch { break; }
+            }
+            MessageBox.Show(this,"草稿已保存，Outlook 暂时无法打开。请在草稿箱查看，无需重复克隆。",Text);
         }
 
         internal static string Filename(string subject,bool preserveExtension=false)

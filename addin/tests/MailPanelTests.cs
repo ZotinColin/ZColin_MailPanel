@@ -158,25 +158,83 @@ internal static partial class MailPanelTests
     {
         var app=new FakeApplication();
         var mail=new OutlookMail(app);
-        var original=new FakeMail {Recipients=People(),Subject="活动"};
+        const string tag="http://schemas.microsoft.com/mapi/proptag/";
+        const string html="<html><body><table style='color:red'><tr><td><b>活动</b></td></tr></table><img src='cid:photo'></body></html>";
+        var photo=new FakeAttachment {Size=72};
+        photo.PropertyAccessor.SetProperty(tag+"0x3712001F","photo");
+        photo.PropertyAccessor.SetProperty(tag+"0x370E001F","image/png");
+        photo.PropertyAccessor.SetProperty(tag+"0x7FFE000B",true);
+        var pdf=new FakeAttachment {FileName="附件.pdf",Size=35};
+        var original=new FakeMail {Recipients=People(),Subject="活动",Html=html,BodyUnreadable=true,
+            Attachments=new FakeCollection(photo,pdf)};
         Check(Object.ReferenceEquals(mail.Selection(new FakeCollection(original),"CloneMenu"),original),"context menu target");
         Fails(()=>mail.Selection(new FakeCollection(original,new FakeMail()),"CloneMenu"),"multi item");
+
+        var result=app.Next=new FakeDraft {Recipients=People()};
+        var saved=mail.Clone(original,new[]{"cc"});
+        Check(original.SaveType==0 && original.Recipients.Count==3 && original.Html==html,"source intact");
+        Check(result.Saved && result.Saves==1 && result.Closed && !result.Displayed && !result.Sent &&
+            result.Subject=="活动" && result.SentOnBehalfOfName=="" && !result.ReadReceiptRequested &&
+            !result.OriginatorDeliveryReportRequested && result.ReplyRecipients.Count==0,"saved and closed writer");
+        var cc=(FakeRecipient)result.Recipients[1];
+        Check(result.Recipients.Count==1 && cc.Type==2 && cc.AddressEntry==((FakeRecipient)original.Recipients[2]).AddressEntry,
+            "only original CC address entry");
+        Check(result.BodyFormat==2 && result.HTMLBody==html && result.Body==null && result.RTFBody==null,
+            "HTML source with layout, styles and CID, never plaintext");
+        var inline=(FakeAttachment)result.Attachments[1];
+        var attached=(FakeAttachment)result.Attachments[2];
+        Check(inline.Size==photo.Size && (string)inline.PropertyAccessor.GetProperty(tag+"0x3712001F")=="photo" &&
+            (string)inline.PropertyAccessor.GetProperty(tag+"0x370E001F")=="image/png" &&
+            (bool)inline.PropertyAccessor.GetProperty(tag+"0x7FFE000B"),"inline image properties");
+        Check(attached.FileName==pdf.FileName && attached.Size==pdf.Size &&
+            !Directory.Exists(Path.GetDirectoryName(photo.SavedPath)) && !Directory.Exists(Path.GetDirectoryName(pdf.SavedPath)),
+            "file copied and temporary files removed");
+        Check(mail.TryOpenDraft(saved) && result.Displayed && app.Session.LastEntry=="new-draft" &&
+            app.Session.LastStore=="draft-store" && app.Created==1,
+            "reopen only the committed draft in its own store");
+
         app.Next=new FakeDraft {Recipients=People()};
-        var result=(FakeDraft)mail.Clone(original,new[]{"cc"});
-        Check(original.SaveType==2 && !File.Exists(app.Template) && original.Recipients.Count==3,"template cleanup and intact source");
-        Check(result.Saved && !result.Sent && result.Subject=="活动" && result.SentOnBehalfOfName=="" &&
-            result.Recipients.Count==1 && ((FakeRecipient)result.Recipients[1]).Type==2 && result.ReplyRecipients.Count==0,"only CC");
+        mail.Clone(original,new string[0]);
+        Check(app.Next.Recipients.Count==0,"no implicit recipients");
         app.Next=new FakeDraft {Recipients=People()};
-        Check(((FakeDraft)mail.Clone(original,new string[0])).Recipients.Count==0,"no implicit recipients");
-        app.Next=new FakeDraft {Recipients=People()};
-        Check(((FakeDraft)mail.Clone(original,new[]{"to","bcc"})).Recipients.Count==2,"explicit BCC");
-        app.Next=new FakeDraft {Recipients=People(),Attachments=new FakeCollection()};
-        Fails(()=>mail.Clone(original,null),"partial attachment loss");
-        Check(!app.Next.Saved && app.Next.Closed && !File.Exists(app.Template),"discard partial new item");
-        original.Permission=1;
-        Fails(()=>mail.Clone(original,null),"protected draft");
-        original.Permission=0; original.Class=26;
-        Fails(()=>mail.Clone(original,null),"non-mail");
+        mail.Clone(original,new[]{"to","bcc"});
+        Check(app.Next.Recipients.Count==2 && ((FakeRecipient)app.Next.Recipients[2]).Type==3,"explicit BCC");
+
+        var plain=new FakeMail {BodyFormat=1,HtmlUnsupported=true,Body="one\r\n  two",Attachments=new FakeCollection()};
+        app.Next=new FakeDraft();
+        mail.Clone(plain,null);
+        Check(app.Next.BodyFormat==1 && app.Next.Body==plain.Body && app.Next.HTMLBody==null,"plain text line breaks");
+        var rich=new FakeMail {BodyFormat=3,BodyUnreadable=true,HtmlUnsupported=true,Attachments=new FakeCollection(),
+            RTFBody=System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi\b bold\b0  plain}")};
+        app.Next=new FakeDraft();
+        mail.Clone(rich,null);
+        Check(app.Next.BodyFormat==3 && app.Next.RTFBody.SequenceEqual(rich.RTFBody) && app.Next.Body==null &&
+            app.Next.HTMLBody==null,"original RTF bytes");
+        rich.Attachments=new FakeCollection(new FakeAttachment {Type=6,DenySave=true});
+        rich.Native=new FakeDraft {BodyFormat=3,Attachments=new FakeCollection(new FakeAttachment {Type=6}),
+            Recipients=People(),Subject="FW",RTFBody=new byte[]{0}};
+        mail.Clone(rich,null);
+        Check(rich.Native.Saved && rich.Native.Subject==rich.Subject && rich.Native.Recipients.Count==0 &&
+            rich.Native.RTFBody.SequenceEqual(rich.RTFBody) && rich.Native.Attachments.Count==1,"native RTF and OLE");
+        rich.Native=new FakeDraft();
+        Fails(()=>mail.Clone(rich,null),"partial attachment loss");
+        Check(!rich.Native.Saved && rich.Native.Closed,"discard partial native copy");
+
+        app.Next=new FakeDraft();
+        pdf.DenySave=true;
+        Fails(()=>mail.Clone(original,null),"attachment access denied");
+        Check(!app.Next.Saved && app.Next.Closed && !File.Exists(photo.SavedPath),"discard partial new item");
+        Fails(()=>mail.Clone(new FakeMail {HtmlUnsupported=true},null),"do not downconvert unavailable HTML");
+        app.Next=new FakeDraft {FailSave=true};
+        Fails(()=>mail.Clone(plain,null),"save failed");
+        Check(app.Next.Closed && !app.Next.Saved && !app.Next.Displayed,"discard failed save");
+        app.Next=new FakeDraft {NoId=true};
+        var missing=mail.Clone(plain,null);
+        Fails(()=>mail.TryOpenDraft(missing),"no ID after save");
+        Check(app.Next.Saves==1 && app.Next.Saved && app.Next.Closed && !app.Next.Displayed,"do not duplicate saved draft");
+        Fails(()=>mail.Clone(new FakeMail {Permission=1},null),"protected draft");
+        Fails(()=>mail.Clone(new FakeMail {MessageClass="IPM.Note.SMIME.MultipartSigned"},null),"signed draft");
+        Fails(()=>mail.Clone(new FakeMail {Class=26},null),"non-mail");
     }
 
     private static void Index(string root)

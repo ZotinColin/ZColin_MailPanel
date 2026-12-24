@@ -5,15 +5,40 @@ using System.Runtime.InteropServices;
 
 public class FakeDraft
 {
-    public int Class=43;
-    public bool Displayed;
-    public void Display(bool modal) { Displayed=true; }
+    public int Class=43, BodyFormat=1, Saves;
+    public string EntryID, HTMLBody, Body;
+    public byte[] RTFBody;
+    public FakeDraftFolder Parent=new FakeDraftFolder();
+    public bool Displayed, FailSave, NoId;
     public bool Sent, Saved, Closed, ReadReceiptRequested=true, OriginatorDeliveryReportRequested=true;
     public string Subject="", SentOnBehalfOfName="previous";
     public FakeCollection ReplyRecipients=new FakeCollection(new FakeRecipient());
-    public FakeCollection Recipients,Attachments=new FakeCollection(new FakeAttachment());
-    public void Save() { Saved=true; }
-    public void Close(int mode) {Closed=true;}
+    public FakeCollection Recipients=new FakeCollection(),Attachments=new FakeCollection();
+    public void Save()
+    {
+        Saves++;
+        if (FailSave) throw new IOException();
+        Saved=true;
+        EntryID=NoId?null:"new-draft";
+    }
+    public void Close(int mode) { Closed=true; }
+    public void Display(bool modal) { throw new InvalidOperationException("writer still open"); }
+}
+
+public sealed class FakeDraftFolder
+{
+    public string StoreID="draft-store";
+}
+
+public sealed class FakeEditor
+{
+    private readonly FakeDraft saved;
+    public int Class=43;
+    public bool Sent;
+    public FakeEditor(FakeDraft draft) { saved=draft; }
+    public int BodyFormat { get { return saved.BodyFormat; } }
+    public FakeCollection Attachments { get { return saved.Attachments; } }
+    public void Display(bool modal) { saved.Displayed=true; }
 }
 
 public class FakeApplication
@@ -21,11 +46,12 @@ public class FakeApplication
     public bool IsTrusted=true;
     public FakeSession Session=new FakeSession();
     public FakeDraft Next;
-    public string Template;
-    public FakeDraft CreateItemFromTemplate(string path,object target)
+    public int Created;
+    public FakeDraft CreateItem(int type)
     {
-        if (!File.Exists(path) || (int)target!=16) throw new Exception("missing template or wrong Drafts folder");
-        Template=path;
+        if (type!=0) throw new ArgumentException();
+        Created++;
+        Session.Writer=Next;
         return Next;
     }
 }
@@ -36,25 +62,50 @@ public class FakeCollection
     public int Count { get { return values.Count; } }
     public void Remove(int index){values.RemoveAt(index-1);}
     public object this[int index] { get { return values[index - 1]; } }
+    public FakeRecipient Add(string address)
+    {
+        var recipient=new FakeRecipient {Address=address};
+        values.Add(recipient);
+        return recipient;
+    }
+    public FakeAttachment Add(string path,int type)
+    {
+        if (type!=1) throw new ArgumentException();
+        var file=new FakeAttachment {FileName=Path.GetFileName(path),Size=File.ReadAllBytes(path).Length};
+        values.Add(file);
+        return file;
+    }
 }
 
 public sealed class FakeSession
 {
+    public FakeDraft Writer;
+    public bool DelayDraft;
     public string LastEntry, LastStore;
     public string CurrentProfileName { get { return "Sample"; } }
     public FakeCollection Stores = new FakeCollection(new FakeStore());
     public Func<string,FakeMail> Factory = id => new FakeMail();
 
-    public int GetDefaultFolder(int type) { return type; }
     public FakeFolder GetFolderFromID(string entry, string store)
     {
         if (entry != "folder" || store != "store") throw new ArgumentException();
         return new FakeFolder();
     }
-    public FakeMail GetItemFromID(string entry, string store)
+    public object GetItemFromID(string entry, string store)
     {
         LastEntry = entry;
         LastStore = store;
+        if (entry=="new-draft")
+        {
+            if (store!="draft-store" || Writer==null || !Writer.Saved || !Writer.Closed)
+                throw new InvalidOperationException("saved draft is not available");
+            if (DelayDraft)
+            {
+                DelayDraft=false;
+                throw new COMException("pending",unchecked((int)0x8004010F));
+            }
+            return new FakeEditor(Writer);
+        }
         return Factory(entry);
     }
 }
@@ -102,6 +153,10 @@ public sealed class FakeTable
 
 public sealed class FakeMail
 {
+    public int BodyFormat=2;
+    public byte[] RTFBody;
+    public FakeDraft Native;
+    public FakeDraft Forward() { return Native; }
     public int Class = 43, Permission, Importance = 2, SaveType;
     public string Subject = "读书会", MessageClass = "IPM.Note";
     public string SenderName = "小满", SenderEmailAddress = "sample-owner", SenderEmailType = "EX";
@@ -153,6 +208,7 @@ public sealed class FakeMail
 
 public class FakeAttachment
 {
+    public int Type=1;
     public string FileName = "image.png";
     public int Size;
     public FakeProperties PropertyAccessor = new FakeProperties(null);
@@ -176,9 +232,11 @@ public sealed class UnsupportedAttachment
 public sealed class FakeRecipient
 {
     public int Type = 1;
+    public bool Resolved=true;
+    public string Name="Sample";
     public string Address = "sample-recipient";
     public FakeProperties PropertyAccessor = new FakeProperties("to@example.invalid");
-    public FakeAddress AddressEntry { get { return new FakeAddress(); } }
+    public FakeAddress AddressEntry=new FakeAddress();
 }
 
 public sealed class FakeProperties
@@ -191,6 +249,7 @@ public sealed class FakeProperties
         return Array.ConvertAll(names, key => key.EndsWith("001F") ? (object)smtp : null);
     }
     public object GetProperty(string key) { return Values[key]; }
+    public void SetProperty(string key, object value) { Values[key]=value; }
 }
 
 public sealed class FakeAddress
