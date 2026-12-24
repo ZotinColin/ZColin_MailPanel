@@ -359,14 +359,20 @@ function showDraft(d) {
   else draft.showModal()
   $('#discard').focus()
 }
-draft.oncancel=e=>{if(creating)e.preventDefault()}
-draft.onclose=()=>{pendingDraft=null;rpc('discard').catch(error)}
-$('#discard').onclick=$('#draft .dialogTitle button').onclick=()=>{if(!creating) draft.close()}
+function closeDraft() {
+  if(!pendingDraft)return
+  // The dialog's close event is queued. Retire the source before another row can be opened.
+  pendingDraft=null
+  rpc('discard').catch(error)
+  draft.close()
+}
+draft.oncancel=e=>{e.preventDefault();if(!creating)closeDraft()}
+$('#discard').onclick=$('#draft .dialogTitle button').onclick=()=>{if(!creating)closeDraft()}
 $('#create').onclick=async()=>{
   if(!pendingDraft||creating)return
   creating=$('#create').disabled=true
   const keep=[...draft.querySelectorAll('input')].filter(c=>c.checked).map(c=>c.name)
-  try {await rpc('clone',{keep});draft.close()}
+  try {await rpc('clone',{keep});closeDraft()}
   catch(e) {$('#draftError').hidden=false;$('#draftError').textContent=e.message}
   finally {creating=$('#create').disabled=false}
 }
@@ -415,7 +421,7 @@ bar.onpointerup=e=>{if(bar.hasPointerCapture(e.pointerId)) split(e.clientX/inner
 bar.ondblclick=()=>split(36)
 bar.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key))split(parseInt(bar.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?-2:2))}
 document.onkeydown=e=>{
-  if(standalone&&e.key==='Escape'&&!creating){draft.close();return}
+  if(standalone&&e.key==='Escape'&&!creating){closeDraft();return}
   if(draft.open||index.open)return
   if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('#keyword').select()}
   if(e.key==='Escape') {

@@ -119,6 +119,7 @@ internal static partial class MailPanelTests
                 "keyword search after initial sync");
             Script(view,"document.querySelector('#keyword').value='';document.querySelector('#submit').click()");
             Until(()=>Script(view,"document.querySelectorAll('.row').length>2")=="true","clear keyword");
+            Console.WriteLine("Verified native corners, maximize/restore, initial sync and keyword search");
             Script(view,"document.querySelectorAll('.row')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));"+
                 "document.querySelector('[data-action=prepareDraft]').click()");
             Until(()=>Script(view,"document.querySelector('#draft').open")=="true","row draft");
@@ -132,6 +133,8 @@ internal static partial class MailPanelTests
             Until(()=>Script(view,"!document.querySelector('#draft').open")=="true","draft closed");
             Script(view,"document.querySelector('#clone').click()");
             Until(()=>Script(view,"document.querySelector('#draft').open")=="true","preview draft");
+            Check(Script(view,"document.querySelector('.summary strong').textContent===document.querySelectorAll('.topic')[2].textContent")=="true",
+                "immediate reopen targets current preview");
             Script(view,"document.querySelector('#discard').click()");
             using (var draft=new PanelWindow(mail,sync,new FakeMail {Recipients=People()}))
             {
