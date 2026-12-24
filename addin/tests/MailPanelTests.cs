@@ -44,7 +44,7 @@ internal static partial class MailPanelTests
             Reading(temp);
             Draft();
             Index(temp);
-            if (Environment.GetEnvironmentVariable("MAILPANEL_STA_TEST")=="1") Pump(temp);
+            if (Environment.GetEnvironmentVariable("MAILPANEL_STA_TEST")=="1") {Pump(temp);Membership(temp);}
             Installation(temp,dll);
             if (Environment.GetEnvironmentVariable("MAILPANEL_WEBVIEW_TEST")=="1") WindowsPanels(temp);
             Console.WriteLine("PASS: "+checks+" checks · ribbon, OOM projections, drafts, MSG, SQLite FTS, installation and rollback");
@@ -93,7 +93,7 @@ internal static partial class MailPanelTests
         var mail=new OutlookMail(app);
         Folder f=mail.Folders().Single();
         Check(f.Store=="store" && f.Id=="folder","folder catalog");
-        mail.BeginIndex(f,null);
+        mail.BeginIndex(f);
         bool done=false;
         int seen=0;
         while (!done) {var rows=mail.Page(out done);Check(rows.Count<=128,"bounded table");seen+=rows.Count;}
@@ -251,13 +251,13 @@ internal static partial class MailPanelTests
         Func<Query,Results> find=q=>MailIndex.Search(path,q,CancellationToken.None);
         using (var db=new Sqlite(path))
         {
-            MailIndex.Initialize(db); MailIndex.Activate(db,new[]{f});
-            f.Generation=DateTime.UtcNow.Ticks;
-            Check(f.Since==null && MailIndex.Changed(db,f,rows).Count==3,"first pass");
+            MailIndex.Initialize(db); MailIndex.Activate(db,new[]{f},new IndexScope());
+            MailIndex.BeginFolder(db,f);
+            Check(MailIndex.Changed(db,f,rows).Count==3,"first pass");
             for (int n=0;n<rows.Count;)
             {
                 int used;
-                mail.ReadChanged(f.Store,rows,n,out used);
+                mail.ReadChanged(f,rows,n,out used);
                 Check(used>0,"bounded work makes progress");n+=used;
             }
             Check(rows[1].Error!=null && rows[2].Error==null && FakeAddress.Lookups==0,"item isolation and SMTP fast path");
@@ -266,7 +266,7 @@ internal static partial class MailPanelTests
                 new FakeRecipient{Type=3,Address="private@example.invalid"},
                 new FakeRecipient{Type=2,PropertyAccessor=new FakeProperties(null)})};
             int processed;
-            mail.ReadChanged(f.Store,extra,0,out processed);
+            mail.ReadChanged(f,extra,0,out processed);
             Check((string)extra[0].Mail["ccAddresses"]=="reader@example.invalid" &&
                 (string)extra[0].Mail["toAddresses"]=="","directory fallback and BCC omission");
             MailIndex.Write(db,f,rows);
@@ -284,15 +284,16 @@ internal static partial class MailPanelTests
             var changed=MailIndex.Changed(db,f,rows).First();
             changed.Mail["body"]="replacement";MailIndex.Write(db,f,new List<IndexRow>{changed});
             Check(find(new Query {body="abc"}).items.Count==1 && find(new Query {body="replace"}).items.Count==1,"FTS update");
-            MailIndex.Activate(db,new Folder[0]);
+            MailIndex.Activate(db,new Folder[0],new IndexScope());
             Check(find(new Query()).items.Count==0,"detached stores excluded");
-            MailIndex.Activate(db,new[]{f});
-            f.Generation=DateTime.UtcNow.Ticks;
+            MailIndex.Activate(db,new[]{f},new IndexScope());
+            MailIndex.BeginFolder(db,f);
             MailIndex.Changed(db,f,new List<IndexRow>{rows[0]});
             Check(MailIndex.Count(db)==3,"incomplete pass cannot prune");
             Check(MailIndex.Finish(db,f)==2 && MailIndex.Count(db)==1,"full pass removes missing entries");
-            MailIndex.Activate(db,new[]{f});
-            Check(f.Since.HasValue,"incremental watermark");
+            MailIndex.Activate(db,new[]{f},new IndexScope());
+            MailIndex.BeginFolder(db,f);
+            Check(MailIndex.Queue(db,f,new List<IndexRow>{rows[0]})==1 && MailIndex.Pending(db,f,"").Count==0,"unchanged body skipped");
             Fails(()=>MailIndex.Search(path,new Query(),new CancellationToken(true)),"cancel");
         }
     }
@@ -310,13 +311,7 @@ internal static partial class MailPanelTests
         };
         using (var sync=new Sync(new OutlookMail(app),temp))
         {
-            sync.Request();
-            var clock=System.Diagnostics.Stopwatch.StartNew();
-            while (sync.Status.next=="" && clock.ElapsedMilliseconds<12000)
-            {
-                System.Windows.Forms.Application.DoEvents();
-                Thread.Sleep(5);
-            }
+            RunSync(sync);
             Check(sync.Status.ready && sync.Status.issue!="" && sync.Status.failed==2,
                 "partial sync expected, got "+sync.Status.issue+" / "+sync.Status.failed);
             Check(sync.Status.indexed==129,"readable store remains active and table header survives");

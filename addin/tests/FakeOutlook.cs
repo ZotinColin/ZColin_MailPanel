@@ -61,6 +61,7 @@ public class FakeCollection
     public FakeCollection(params object[] items) { values = new List<object>(items); }
     public int Count { get { return values.Count; } }
     public void Remove(int index){values.RemoveAt(index-1);}
+    public void Append(object item) { values.Add(item); }
     public object this[int index] { get { return values[index - 1]; } }
     public FakeRecipient Add(string address)
     {
@@ -88,8 +89,12 @@ public sealed class FakeSession
 
     public FakeFolder GetFolderFromID(string entry, string store)
     {
-        if (entry != "folder" || store != "store") throw new ArgumentException();
-        return new FakeFolder();
+        for (int i=1;i<=Stores.Count;i++)
+        {
+            var current=Stores[i] as FakeStore;
+            if (current!=null && current.StoreID==store) return current.Root.Find(entry);
+        }
+        throw new ArgumentException();
     }
     public object GetItemFromID(string entry, string store)
     {
@@ -113,46 +118,79 @@ public sealed class FakeSession
 public sealed class FakeStore
 {
     public const string Inbox = "Archive/Inbox";
-    public string StoreID { get { return "store"; } }
-    public string DisplayName { get { return "Sample"; } }
-    public FakeFolder GetRootFolder() { return new FakeFolder(); }
-    public FakeCollection GetSearchFolders() { return new FakeCollection(); }
+    public string StoreID="store", DisplayName="Sample";
+    public FakeFolder Root=new FakeFolder(), Trash;
+    public FakeCollection Searches=new FakeCollection();
+    public FakeFolder GetRootFolder() { return Root; }
+    public FakeFolder GetDefaultFolder(int type)
+    {
+        if (type!=3) throw new ArgumentException();
+        return Trash;
+    }
+    public FakeCollection GetSearchFolders() { return Searches; }
 }
 
 public sealed class FakeFolder
 {
-    public string EntryID { get { return "folder"; } }
-    public string FolderPath { get { return FakeStore.Inbox; } }
-    public int DefaultItemType { get { return 0; } }
-    public readonly FakeCollection Folders = new FakeCollection();
+    public string EntryID="folder", FolderPath=FakeStore.Inbox;
+    public int DefaultItemType, TableReads, FailAfter=-1;
+    public bool ColumnsFirst;
+    public FakeCollection Folders=new FakeCollection();
+    public List<string> Entries=new List<string>();
+    public FakeFolder()
+    {
+        for (int i=1;i<=129;i++) Entries.Add(i.ToString());
+    }
+    public FakeFolder(string id,string path,params string[] entries)
+    {
+        EntryID=id;FolderPath=path;Entries.AddRange(entries);
+    }
+    public FakeFolder Find(string id)
+    {
+        if (EntryID==id) return this;
+        for (int i=1;i<=Folders.Count;i++)
+        {
+            var child=Folders[i] as FakeFolder;
+            var match=child==null?null:child.Find(id);
+            if (match!=null) return match;
+        }
+        return null;
+    }
     public FakeTable GetTable(string filter, int contents)
     {
-        if (contents != 0) throw new ArgumentException();
-        return new FakeTable();
+        if (contents!=0 || filter!="") throw new ArgumentException("expected full membership");
+        TableReads++;
+        return new FakeTable(this);
     }
 }
 
 public sealed class FakeTable
 {
+    private readonly FakeFolder folder;
     private int number;
-    public bool EndOfTable { get { return number >= 129; } }
-    public void Sort(string field, bool descending)
+    public FakeTable(FakeFolder source) { folder=source; }
+    public bool EndOfTable { get { return number>=folder.Entries.Count; } }
+    public object[,] GetArray(int limit)
     {
-        if (field != "LastModificationTime" || descending) throw new ArgumentException();
-    }
-    public Dictionary<string,object> GetNextRow()
-    {
-        if (EndOfTable) throw new InvalidOperationException();
-        DateTime modified = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(++number);
-        return new Dictionary<string,object> {
-            {"Subject", "表格主题 " + number}, {"MessageClass", "IPM.Note"}, {"EntryID", number.ToString()},
-            {"CreationTime", modified}, {"LastModificationTime", modified}
-        };
+        if (folder.FailAfter>=0 && number>=folder.FailAfter) throw new IOException("interrupted");
+        int count=Math.Min(folder.Entries.Count-number,Math.Min(128,limit));
+        if (folder.FailAfter>=0) count=Math.Min(count,folder.FailAfter-number);
+        bool cols=folder.ColumnsFirst;
+        var data=new object[cols?5:count,cols?count:5];
+        for (int i=0;i<count;i++)
+        {
+            string entry=folder.Entries[number++];
+            DateTime modified=new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc);
+            object[] values={entry,"表格主题 "+entry,modified,modified,"IPM.Note"};
+            for (int j=0;j<values.Length;j++) data[cols?j:i,cols?i:j]=values[j];
+        }
+        return data;
     }
 }
 
 public sealed class FakeMail
 {
+    public FakeFolder Parent;
     public int BodyFormat=2;
     public byte[] RTFBody;
     public FakeDraft Native;

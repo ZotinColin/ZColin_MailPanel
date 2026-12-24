@@ -3,9 +3,16 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace ZColin.MailPanel
 {
+    internal sealed class IndexScope
+    {
+        internal readonly HashSet<string> CompleteStores=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly List<Folder> Deleted=new List<Folder>();
+    }
+
     internal sealed partial class OutlookMail
     {
         // Outlook invokes automation on its STA. One short-lived table cursor, never a background OOM thread.
@@ -19,7 +26,34 @@ namespace ZColin.MailPanel
                 throw new InvalidOperationException("Outlook 尚未信任 MailPanel，请检查加载项及组织策略");
         }
 
-        internal IEnumerable<Folder> Folders(Action<string> warning=null)
+        private static Folder DeletedFolder(object source,string storeId)
+        {
+            dynamic store=source, deleted=null;
+            try
+            {
+                try { deleted=store.GetDefaultFolder(3); } // olFolderDeletedItems, per store
+                catch (COMException error)
+                {
+                    if (SessionFailed(error)) throw;
+                    // Some providers expose the wastebasket only on the message store.
+                    dynamic properties=store.PropertyAccessor;
+                    string id=properties.BinaryToString(properties.GetProperty(Mapi+"0x35E30102"));
+                    if (string.IsNullOrEmpty(id)) throw;
+                    return new Folder { Store=storeId,Id=id };
+                }
+                if (deleted==null)
+                {
+                    string id=Text(()=>store.PropertyAccessor.BinaryToString(store.PropertyAccessor.GetProperty(Mapi+"0x35E30102")));
+                    return id==""?null:new Folder {Store=storeId,Id=id};
+                }
+                string entry=(string)deleted.EntryID;
+                if (string.IsNullOrEmpty(entry)) throw new InvalidOperationException("无法识别已删除邮件文件夹");
+                return new Folder {Store=storeId,Id=entry,Path=Text(()=>deleted.FolderPath)};
+            }
+            finally { ReleaseCursorObject((object)deleted); }
+        }
+
+        internal IEnumerable<Folder> Folders(Action<string> warning=null,IndexScope scope=null)
         {
             EnsureTrust();
             indexAddresses.Clear();
@@ -30,11 +64,19 @@ namespace ZColin.MailPanel
                 string storeId="", name="邮箱 "+n;
                 object root=null;
                 var excluded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool complete=true;
+                Action<string> report=message=>{complete=false;if (warning!=null) warning(message);};
                 try
                 {
                     dynamic store=stores[n];
                     storeId=(string)store.StoreID;
                     name=(string)store.DisplayName;
+                    var deleted=DeletedFolder((object)store,storeId);
+                    if (deleted!=null)
+                    {
+                        excluded.Add(deleted.Id);
+                        if (scope!=null) scope.Deleted.Add(deleted);
+                    }
                     root=store.GetRootFolder();
                     dynamic searches=store.GetSearchFolders();
                     for (int j=1; j<=(int)searches.Count; j++) excluded.Add((string)searches[j].EntryID);
@@ -42,10 +84,11 @@ namespace ZColin.MailPanel
                 catch (Exception error)
                 {
                     if (SessionFailed(error)) throw;
-                    if (warning!=null) warning(name+" · "+error.Message);
+                    report(name+" · "+error.Message);
                 }
                 if (root==null) continue;
-                foreach (Folder f in Walk(root,storeId,name,excluded,warning)) yield return f;
+                foreach (Folder f in Walk(root,storeId,name,excluded,report)) yield return f;
+                if (complete && scope!=null) scope.CompleteStores.Add(storeId);
             }
         }
 
@@ -59,10 +102,11 @@ namespace ZColin.MailPanel
                 string id=(string)folder.EntryID;
                 if (!excluded.Contains(id))
                 {
-                    if ((int)folder.DefaultItemType==0)
-                        current=new Folder {Id=id, Store=store, Path=(string)folder.FolderPath, Name=name};
                     children=folder.Folders;
-                    count=(int)children.Count;
+                    // Search folders return no Folders collection, even when GetSearchFolders is unavailable.
+                    if (children!=null && (int)folder.DefaultItemType==0)
+                        current=new Folder {Id=id, Store=store, Path=(string)folder.FolderPath, Name=name};
+                    if (children!=null) count=(int)children.Count;
                 }
             }
             catch (Exception error)
@@ -85,14 +129,13 @@ namespace ZColin.MailPanel
             }
         }
 
-        internal void BeginIndex(Folder folder, DateTime? since)
+        internal void BeginIndex(Folder folder)
         {
             EnsureTrust();
             dynamic source = ((dynamic)application).Session.GetFolderFromID(folder.Id,folder.Store);
-            string filter = since.HasValue ? "@SQL=\"DAV:getlastmodified\" >= '" +
-                since.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "'" : "";
-            indexTable = source.GetTable(filter, 0);
-            ((dynamic)indexTable).Sort("LastModificationTime", false);
+            // A moved or deleted item leaves no modification timestamp behind.
+            try { indexTable=source.GetTable("",0); }
+            finally { ReleaseCursorObject((object)source); }
         }
 
         private static void ReleaseCursorObject(object value)
@@ -108,40 +151,64 @@ namespace ZColin.MailPanel
             ReleaseCursorObject(table);
         }
 
-        internal List<IndexRow> Page(out bool done,Action<string> denied=null)
+        // Outlook returns these default columns for a mail folder. GetArray avoids per-item COM calls.
+        internal List<IndexRow> Page(out bool done)
         {
-            dynamic table = indexTable;
-            var rows = new List<IndexRow>();
-            var clock = Stopwatch.StartNew();
-            int visited = 0;
-            while (!(bool)table.EndOfTable && visited < 128 && clock.ElapsedMilliseconds < 30)
+            dynamic table=indexTable;
+            var rows=new List<IndexRow>();
+            if (!(bool)table.EndOfTable)
             {
-                dynamic row = table.GetNextRow();
-                visited++;
-                try
+                Array data=(Array)table.GetArray(512);
+                if (data!=null && data.Length==0 && (bool)table.EndOfTable)
                 {
-                    string messageClass=(string)row["MessageClass"];
-                    if (messageClass==null || !messageClass.StartsWith("IPM.Note",StringComparison.OrdinalIgnoreCase)) continue;
-                    DateTime modified=(DateTime)row["LastModificationTime"];
+                    done=true;
+                    EndIndex();
+                    return rows;
+                }
+                if (data==null || data.Rank!=2 || data.Length==0 ||
+                    (data.GetLength(0)!=5 && data.GetLength(1)!=5))
+                    throw new InvalidOperationException("邮件列表不完整");
+                // SAFEARRAY dimensions can be reversed by the automation marshaler.
+                bool columnsFirst=data.GetLength(0)==5 && (data.GetLength(1)!=5 || data.GetValue(3,0) is DateTime);
+                int count=data.GetLength(columnsFirst?1:0);
+                for (int i=0;i<count;i++)
+                {
+                    string kind=Cell(data,columnsFirst,i,4) as string;
+                    if (string.IsNullOrEmpty(kind) || !kind.StartsWith("IPM.Note",StringComparison.OrdinalIgnoreCase)) continue;
+                    string id=Cell(data,columnsFirst,i,0) as string;
+                    if (string.IsNullOrEmpty(id)) throw new InvalidOperationException("邮件标识不可用");
+                    object created=Cell(data,columnsFirst,i,2), modified=Cell(data,columnsFirst,i,3);
                     rows.Add(new IndexRow {
-                        Id=(string)row["EntryID"], Modified=modified.ToUniversalTime().Ticks,
-                        Subject=Text(() => row["Subject"]),
-                        Created=Timestamp(() => row["CreationTime"])
+                        Id=id,Subject=Cell(data,columnsFirst,i,1) as string,
+                        Created=created is DateTime?((DateTime)created).ToUniversalTime().ToString("o"):"",
+                        Modified=modified is DateTime?((DateTime)modified).ToUniversalTime().Ticks:0
                     });
                 }
-                catch (Exception error)
-                {
-                    if (SessionFailed(error) || denied==null) throw;
-                    denied(error.Message);
-                }
-                finally { ReleaseCursorObject((object)row); }
             }
-            done = (bool)table.EndOfTable;
+            done=(bool)table.EndOfTable;
             if (done) EndIndex();
             return rows;
         }
 
-        internal void ReadChanged(string storeId, List<IndexRow> rows, int offset, out int processed)
+        private static object Cell(Array data,bool columnsFirst,int row,int column)
+        {
+            return columnsFirst?data.GetValue(column,row):data.GetValue(row,column);
+        }
+
+        private static bool StillInFolder(object source,Folder folder)
+        {
+            if (source==null) return false;
+            object parent=Optional(()=>(object)((dynamic)source).Parent,null);
+            if (parent==null) return true;
+            try
+            {
+                string current=Text(()=>((dynamic)parent).EntryID);
+                return current=="" || string.Equals(current,folder.Id,StringComparison.OrdinalIgnoreCase);
+            }
+            finally {ReleaseCursorObject(parent);}
+        }
+
+        internal void ReadChanged(Folder folder, List<IndexRow> rows, int offset, out int processed)
         {
             EnsureTrust();
             var clock = Stopwatch.StartNew();
@@ -153,17 +220,25 @@ namespace ZColin.MailPanel
                 var row = rows[offset + processed];
                 object source = null;
                 row.Error = null;
+                row.Mail = null;
                 try
                 {
-                    source = session.GetItemFromID(row.Id, storeId);
-                    row.Mail = IndexMessage(source, row);
-                    budget -= ((string)row.Mail["body"]).Length;
+                    source = session.GetItemFromID(row.Id, folder.Store);
+                    if (StillInFolder(source,folder))
+                    {
+                        row.Mail = IndexMessage(source, row);
+                        budget -= ((string)row.Mail["body"]).Length;
+                    }
                 }
                 catch (Exception ex)
                 {
                     if (SessionFailed(ex)) throw;
-                    row.Error = "邮件内容不可用";
-                    row.Mail = IndexMessage(null, row);
+                    // A deletion between the table scan and item lookup must not create a header-only hit.
+                    if (source!=null || (ex.HResult!=unchecked((int)0x8004010F) && ex.HResult!=unchecked((int)0x8004010A)))
+                    {
+                        row.Error = "邮件内容不可用";
+                        row.Mail = IndexMessage(null, row);
+                    }
                 }
                 finally { ReleaseCursorObject(source); }
                 processed++;

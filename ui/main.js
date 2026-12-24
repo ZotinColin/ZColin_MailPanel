@@ -3,7 +3,8 @@ const $=s=>document.querySelector(s)
 const form=$('#filters'), list=$('#list'), draft=$('#draft'), index=$('#index')
 const inputs=form.elements, bus=window.chrome.webview
 let serial=0, results=[], page=0, current=-1, activeQuery={}, latest={}, sortOld=false
-let searching=false, batch=false, exporting=false, started=false, pendingDraft=null, creating=false
+let searching=null, batch=false, exporting=false, started=false, pendingDraft=null, creating=false
+let searchTimer=0, queuedSearch='', composing=false, refreshDue=false
 let preparing=false, standalone=false
 const pending=new Map(), selected=new Set()
 function command(command) {
@@ -74,6 +75,7 @@ function empty(title,text='') {
   $('#empty h2').textContent=title;$('#empty p').textContent=text
 }
 function syncStatus(s) {
+  if(started && s.next && s.next!==latest.next && (s.refresh||s.removed||s.added))refreshDue=true
   latest=s
   const health=$('#health')
   health.className=s.running?'sync':s.issue?'issue':s.ready?'ready':''
@@ -85,7 +87,7 @@ function syncStatus(s) {
   health.title=s.issue || (s.indexed.toLocaleString('zh-CN')+' 封 · '+stamp(s.lastSync))
   const rows={'索引邮件':s.indexed.toLocaleString('zh-CN')+' 封','文件夹':s.done+' / '+s.total,
     '本轮变更':'新增 '+s.added+' · 更新 '+s.updated+' · 未变化 '+s.same,
-    '读取受限':s.failed+' 封','上次同步':stamp(s.lastSync)||'尚未完成','下次检查':s.running?'同步中':stamp(s.next)||'等待中'}
+    '移出索引':(s.removed||0)+' 封','读取受限':s.failed+' 封','上次同步':stamp(s.lastSync)||'尚未完成','下次检查':s.running?'同步中':stamp(s.next)||'等待中'}
   $('#index dl').replaceChildren(...Object.entries(rows).flatMap(([k,v])=>[element('dt',k),element('dd',v)]))
   $('#index p').textContent=s.issue||s.folder||'每 5 分钟自动更新'
   $('#index small').textContent='MailPanel '+s.version
@@ -101,7 +103,7 @@ function syncStatus(s) {
   if(!started) {
     if(!s.ready) empty(s.running?'正在建立本地索引':'索引尚未就绪',s.issue||s.folder||'请稍候')
     else { started=true; search() }
-  }
+  } else if(refreshDue) runSearch()
 }
 $('#health').onclick=()=>index.showModal()
 $('#index .dialogTitle button').onclick=()=>index.close()
@@ -132,8 +134,20 @@ function displayFilters() {
   document.querySelectorAll('.choice').forEach(l=>l.classList.toggle('active',!!l.querySelector('select').value))
   expand(!$('#advanced').hidden)
 }
-form.oninput=displayFilters
-form.onreset=()=>setTimeout(()=>{displayFilters();if(latest.ready)search()},0)
+function liveSearch(input) {
+  const n=Array.from(input.value.trim()).length
+  search('live',n===0?0:n<3?320:180)
+}
+form.addEventListener('compositionstart',()=>{composing=true;stopSearch()})
+form.addEventListener('compositionend',e=>{composing=false;liveSearch(e.target)})
+form.oninput=e=>{
+  displayFilters()
+  if(composing||e.isComposing||e.target.type==='date')return
+  if(e.target.tagName==='SELECT')search('live')
+  else liveSearch(e.target)
+}
+form.onchange=e=>{if(e.target.type==='date')search('live')}
+form.onreset=()=>setTimeout(()=>{displayFilters();search()},0)
 function query() {
   const q=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]))
   const period=$('#period').value
@@ -145,32 +159,74 @@ function query() {
     }
   }
   if(q.dateFrom&&q.dateTo&&q.dateFrom>q.dateTo) throw new Error('开始日期不能晚于结束日期')
-  q.oldest=sortOld
+  q.oldest=sortOld;q.limit=Number(q.limit)
   return q
 }
-form.onsubmit=e=>{e.preventDefault();if(searching)rpc('cancel').catch(error);else search()}
-async function search() {
-  if(!latest.ready||searching||exporting) return
+// At most one SQLite query is running. Its response is retired as soon as the input changes.
+function stopSearch() {
+  clearTimeout(searchTimer);searchTimer=0;queuedSearch=''
+  if(searching&&!searching.obsolete) {
+    searching.obsolete=true
+    rpc('cancel').catch(error)
+  }
+}
+form.onsubmit=e=>{e.preventDefault();if(!composing)search()}
+$('#submit').onclick=e=>{
+  if(searching&&!searching.obsolete) {e.preventDefault();stopSearch()}
+}
+function search(kind='manual',delay=0) {
+  stopSearch()
+  if(!latest.ready||exporting||composing)return
+  queuedSearch=kind
+  if(delay)searchTimer=setTimeout(()=>{searchTimer=0;runSearch()},delay)
+  else runSearch()
+}
+async function runSearch() {
+  if(searching||searchTimer||!latest.ready||exporting||composing)return
+  const refresh=!queuedSearch && refreshDue
+  if(!queuedSearch && (!refresh||pendingDraft||preparing))return
+  const manual=queuedSearch==='manual'
+  queuedSearch='';refreshDue=false
+  const task=searching={obsolete:false}
   hideMenu()
   try {
-    const q=query()
-    q.limit=Number(q.limit)
-    searching=true; notice();expand(false);toggleBatch(false)
+    const q=refresh&&activeQuery.limit?activeQuery:query()
+    if(!refresh){notice();toggleBatch(false)}
+    if(batch)selection()
+    if(manual)expand(false)
     $('#submit').textContent='取消'; $('#order').disabled=$('#batch').disabled=true
     const t=performance.now()
     const data=await rpc('search',{query:q})
-    $('main').classList.remove('reader')
+    if(task.obsolete)return
+    const key=m=>m.storeId+'\n'+m.entryId
+    const old=refresh&&results[current]
+    const marks=refresh&&batch?new Set([...selected].map(i=>key(results[i]))):null
+    const match=old?data.items.findIndex(item=>key(item)===key(old)):-1
+    const focus=match<0?0:match
+    if(match<0)$('main').classList.remove('reader')
     $('#elapsed').textContent=Math.round(performance.now()-t)+' ms'
-    $('#matches').textContent='匹配 '+data.items.length.toLocaleString('zh-CN')+(data.truncated?'+':'')+' 封'
-    results=data.items; activeQuery=q; page=0; current=-1
-    $('#total').textContent=results.length.toLocaleString('zh-CN')+(data.truncated?'+':'')+' 封'
+    const total=data.items.length.toLocaleString('zh-CN')+(data.truncated?'+':'')+' 封'
+    $('#matches').textContent='匹配 '+total
+    $('#total').textContent=total
+    results=data.items;activeQuery=q;page=Math.floor(focus/size());current=-1
+    if(marks) {
+      selected.clear()
+      results.forEach((m,i)=>{if(marks.has(key(m)))selected.add(i)})
+      selection()
+      if(!results.length)toggleBatch(false)
+    }
     if(data.truncated)notice('仅列出前 '+results.length+' 封，缩小范围可查看更多结果')
-    if(!results.length) empty('没有找到匹配的邮件','试试更短的关键词，或放宽筛选条件')
-    else { $('main').hidden=false; $('#empty').hidden=true; renderPage() }
-  } catch(e) { error(e);if(!results.length)empty('未显示结果',e.message) }
-  finally {
-    searching=false; $('#submit').innerHTML=icon('search')+'搜索'
+    if(!results.length) {
+      list.replaceChildren();$('#details').hidden=true;$('iframe').srcdoc=''
+      empty('没有找到匹配的邮件','试试更短的关键词，或放宽筛选条件')
+    } else { $('main').hidden=false; $('#empty').hidden=true; renderPage(false,focus) }
+  } catch(e) {
+    if(!task.obsolete){error(e);if(!results.length)empty('未显示结果',e.message)}
+  } finally {
+    searching=null; $('#submit').innerHTML=icon('search')+'搜索'
     $('#batch').disabled=!results.length;$('#order').disabled=false
+    if(batch)selection()
+    runSearch()
   }
 }
 $('#order').onclick=()=>{
@@ -179,7 +235,7 @@ $('#order').onclick=()=>{
 }
 function ref(i) {const {entryId,storeId,subject}=results[i];return {entryId,storeId,subject}}
 const size=()=>Number($('#perPage').value)
-function renderPage(keep=false) {
+function renderPage(keep=false,focus) {
   hideMenu()
   const start=page*size(), pages=Math.ceil(results.length/size())
   $('#prev').disabled=!page;$('#next').disabled=page>=pages-1;$('#page').textContent=(page+1)+' / '+pages
@@ -214,7 +270,7 @@ function renderPage(keep=false) {
   })
   list.replaceChildren(...rows)
   if(!keep) list.scrollTop=0
-  choose(keep?current:start)
+  choose(keep?current:(focus??start))
 }
 const menu=$('#rowMenu')
 let menuRow=null
@@ -339,7 +395,7 @@ async function invoke(action,pos=current) {
     if(value?.saved)notice('已导出 MSG',value.path)
     if(prepare)showDraft(value)
   } catch(e) { error(e) }
-  finally {if(prepare)preparing=$('#clone').disabled=false}
+  finally {if(prepare){preparing=$('#clone').disabled=false;runSearch()}}
 }
 $('#back').onclick=()=>{$('main').classList.remove('reader');list.querySelector('[aria-selected=true]')?.focus()}
 $('#open').onclick=()=>invoke('open')
@@ -365,6 +421,7 @@ function closeDraft() {
   pendingDraft=null
   rpc('discard').catch(error)
   draft.close()
+  if(!standalone)runSearch()
 }
 draft.oncancel=e=>{e.preventDefault();if(!creating)closeDraft()}
 $('#discard').onclick=$('#draft .dialogTitle button').onclick=()=>{if(!creating)closeDraft()}
@@ -381,7 +438,7 @@ function selection() {
   $('#all').checked=selected.size===results.length
   $('#all').indeterminate=selected.size>0&&selected.size<results.length
   $('#all').disabled=exporting
-  $('#saveBatch').disabled=exporting||!selected.size
+  $('#saveBatch').disabled=exporting||!!searching||!selected.size
   $('#cancelBatch').textContent=exporting?'停止导出':'取消'
   $('#submit').disabled=exporting||!latest.ready
   $('#order').disabled=exporting
@@ -406,7 +463,7 @@ $('#saveBatch').onclick=async()=>{
     r.done.forEach(i=>selected.delete(indices[i]))
     notice((r.stopped?'已停止 · ':'')+'已导出 '+r.done.length+' 封 · 失败 '+r.errors.length+' 封',[r.directory,...r.errors].filter(Boolean).join('\n'))
   }catch(e){error(e)}
-  finally{exporting=false;selection();if(selected.size)renderPage(true);else toggleBatch(false)}
+  finally{exporting=false;selection();if(selected.size)renderPage(true);else toggleBatch(false);runSearch()}
 }
 function split(pct,save=true) {
   const value=Math.max(26,Math.min(62,pct))
@@ -421,11 +478,13 @@ bar.onpointerup=e=>{if(bar.hasPointerCapture(e.pointerId)) split(e.clientX/inner
 bar.ondblclick=()=>split(36)
 bar.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key))split(parseInt(bar.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?-2:2))}
 document.onkeydown=e=>{
+  if(e.isComposing||composing||e.keyCode===229)return
   if(standalone&&e.key==='Escape'&&!creating){closeDraft();return}
   if(draft.open||index.open)return
+  if(e.key==='Enter'&&e.target.form===form&&e.target.tagName==='INPUT') {e.preventDefault();search();return}
   if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('#keyword').select()}
   if(e.key==='Escape') {
-    if(searching)rpc('cancel').catch(error)
+    if(searching||searchTimer||queuedSearch)stopSearch()
     else if($('main').classList.contains('reader'))$('#back').click()
     else if(batch) $('#cancelBatch').click()
     else if(!$('#advanced').hidden) expand(false)

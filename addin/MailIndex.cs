@@ -10,8 +10,7 @@ namespace ZColin.MailPanel
     internal sealed class Folder
     {
         internal string Store, Id, Path, Name;
-        internal DateTime? Since;
-        internal long Generation;
+        internal int Slot;
     }
 
     internal sealed class IndexRow
@@ -54,17 +53,23 @@ namespace ZColin.MailPanel
         internal static void Initialize(Sqlite db)
         {
             db.Exec("PRAGMA journal_mode=WAL");
+            db.Exec("PRAGMA secure_delete=ON");
+            // Reconcile IDs without rewriting the body of every unchanged message every five minutes.
+            db.Exec("CREATE TEMP TABLE IF NOT EXISTS unseen(id INTEGER PRIMARY KEY)");
+            db.Exec(@"CREATE TEMP TABLE IF NOT EXISTS pending(slot INTEGER,entry TEXT,modified INTEGER,subject TEXT,created TEXT,
+                PRIMARY KEY(slot,entry)) WITHOUT ROWID");
             db.Transaction(delegate {
                 db.Exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY,value TEXT)");
                 db.Exec(@"CREATE TABLE IF NOT EXISTS folders(store TEXT,id TEXT,path TEXT,name TEXT,normalized TEXT,
-                    active INTEGER,watermark INTEGER DEFAULT 0,full_at INTEGER DEFAULT 0,PRIMARY KEY(store,id))");
+                    active INTEGER,PRIMARY KEY(store,id))");
                 db.Exec(@"CREATE TABLE IF NOT EXISTS mails(id INTEGER PRIMARY KEY,store TEXT,entry TEXT,folder TEXT,
-                    modified INTEGER,seen INTEGER,stamp INTEGER,attachments INTEGER,importance TEXT,summary TEXT,
+                    modified INTEGER,stamp INTEGER,attachments INTEGER,importance TEXT,summary TEXT,
                     subject TEXT,sender TEXT,recipients TEXT,cc TEXT,body TEXT,UNIQUE(store,entry))");
                 db.Exec("CREATE INDEX IF NOT EXISTS by_folder ON mails(store,folder)");
                 db.Exec("CREATE INDEX IF NOT EXISTS by_time ON mails(stamp DESC,id DESC)");
                 db.Exec(@"CREATE VIRTUAL TABLE IF NOT EXISTS lookup USING fts5(subject,sender,recipients,cc,body,
                     content='mails',content_rowid='id',tokenize='trigram')");
+                db.Exec("INSERT INTO lookup(lookup,rank) VALUES('secure-delete',1)");
                 db.Exec(@"CREATE TRIGGER IF NOT EXISTS insert_mail AFTER INSERT ON mails BEGIN
                     INSERT INTO lookup(rowid,subject,sender,recipients,cc,body)
                     VALUES(new.id,new.subject,new.sender,new.recipients,new.cc,new.body); END");
@@ -74,45 +79,97 @@ namespace ZColin.MailPanel
             });
         }
 
-        internal static void Activate(Sqlite db, IEnumerable<Folder> folders)
+        internal static int Activate(Sqlite db, IEnumerable<Folder> folders,IndexScope scope)
         {
+            int removed=0;
             db.Transaction(delegate {
+                db.Exec("DELETE FROM pending");
                 db.Exec("UPDATE folders SET active=0");
+                int slot=0;
                 foreach (Folder f in folders)
                 {
+                    f.Slot=++slot;
                     db.Exec(@"INSERT INTO folders(store,id,path,name,normalized,active) VALUES(?,?,?,?,?,1)
                         ON CONFLICT(store,id) DO UPDATE SET active=1,path=excluded.path,name=excluded.name,normalized=excluded.normalized",
                         f.Store,f.Id,f.Path,f.Name,(f.Path+" "+f.Name).ToLowerInvariant());
-                    var record=db.Rows("SELECT watermark,full_at FROM folders WHERE store=? AND id=?",f.Store,f.Id).Single();
-                    f.Since = null;
-                    long ticks=long.Parse(record[0]);
-                    if (ticks>0 && long.Parse(record[1])>DateTime.UtcNow.AddDays(-1).Ticks)
-                        f.Since=new DateTime(ticks,DateTimeKind.Utc).AddMinutes(-1);
+                }
+                // Keep disconnected stores inactive. Remove old trash indexes even on a partial walk.
+                foreach (var old in db.Rows("SELECT store,id,path FROM folders WHERE active=0").ToList())
+                {
+                    if (!scope.CompleteStores.Contains(old[0]) && !scope.Deleted.Any(d=>IsDeleted(d,old))) continue;
+                    removed+=db.Exec("DELETE FROM mails WHERE store=? AND folder=?",old[0],old[1]);
+                    db.Exec("DELETE FROM folders WHERE store=? AND id=?",old[0],old[1]);
                 }
             });
+            return removed;
+        }
+
+        private static bool IsDeleted(Folder deleted,string[] old)
+        {
+            return deleted.Store==old[0] && (string.Equals(deleted.Id,old[1],StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(deleted.Path) && old[2].StartsWith(deleted.Path+"\\",StringComparison.OrdinalIgnoreCase)));
         }
 
         internal static int Count(Sqlite db) { return int.Parse(db.Rows("SELECT count(*)"+Active).Single()[0]); }
 
-        // A full pass marks known IDs, but a failed/interrupted pass never prunes.
+        internal static void BeginFolder(Sqlite db,Folder folder)
+        {
+            db.Exec("DELETE FROM unseen");
+            db.Exec("INSERT INTO unseen SELECT id FROM mails WHERE store=? AND folder=?",folder.Store,folder.Id);
+        }
+
         internal static List<IndexRow> Changed(Sqlite db, Folder folder, List<IndexRow> rows)
         {
             if (rows.Count==0) return rows;
             var ids=rows.Select(r=>(object)r.Id).ToList();
             string marks=string.Join(",",ids.Select(id=>"?"));
-            var existing=db.Rows("SELECT entry,modified,folder FROM mails WHERE store=? AND entry IN ("+marks+")",
+            var existing=db.Rows("SELECT entry,modified,folder,id FROM mails WHERE store=? AND entry IN ("+marks+")",
                 new object[]{folder.Store}.Concat(ids).ToArray()).ToDictionary(x=>x[0]);
+            if (existing.Count>0)
+                db.Exec("DELETE FROM unseen WHERE id IN ("+string.Join(",",existing.Values.Select(x=>"?"))+")",
+                    existing.Values.Select(x=>(object)x[3]).ToArray());
             var changes=new List<IndexRow>();
             foreach (var row in rows)
             {
                 string[] record;
-                row.Exists=existing.TryGetValue(row.Id,out record);
-                if (!row.Exists || record[2]!=folder.Id || long.Parse(record[1])!=row.Modified) changes.Add(row);
+                if (!existing.TryGetValue(row.Id,out record) || record[2]!=folder.Id ||
+                    row.Modified==0 || long.Parse(record[1])!=row.Modified) changes.Add(row);
             }
-            if (!folder.Since.HasValue && existing.Count>0)
-                db.Exec("UPDATE mails SET seen=? WHERE store=? AND folder=? AND entry IN ("+marks+")",
-                    new object[]{folder.Generation,folder.Store,folder.Id}.Concat(ids).ToArray());
             return changes;
+        }
+
+        // Stage only changed headers. No archive destination is published before source folders are reconciled.
+        internal static int Queue(Sqlite db,Folder folder,List<IndexRow> page)
+        {
+            var changed=Changed(db,folder,page);
+            for (int i=0;i<changed.Count;i+=128)
+            {
+                int count=Math.Min(128,changed.Count-i);
+                var values=new List<object>(5*count);
+                for (int n=i;n<i+count;n++)
+                {
+                    var row=changed[n];
+                    values.Add(folder.Slot);values.Add(row.Id);values.Add(row.Modified);
+                    values.Add(row.Subject??"");values.Add(row.Created??"");
+                }
+                db.Exec("INSERT OR REPLACE INTO pending VALUES "+string.Join(",",Enumerable.Repeat("(?,?,?,?,?)",count)),values.ToArray());
+            }
+            return page.Count-changed.Count;
+        }
+
+        internal static List<IndexRow> Pending(Sqlite db,Folder folder,string after)
+        {
+            return db.Rows(@"SELECT entry,modified,subject,created FROM pending WHERE slot=? AND entry>?
+                ORDER BY entry LIMIT 128",folder.Slot,after).Select(r=>new IndexRow {
+                    Id=r[0],Modified=long.Parse(r[1]),Subject=r[2],Created=r[3]
+                }).ToList();
+        }
+
+        // Only called at EndOfTable. Body permissions have no bearing on membership.
+        internal static int Finish(Sqlite db, Folder folder)
+        {
+            return db.Exec("DELETE FROM mails WHERE store=? AND folder=? AND id IN (SELECT id FROM unseen)",
+                folder.Store,folder.Id);
         }
 
         internal static void Write(Sqlite db, Folder f, List<IndexRow> rows)
@@ -122,8 +179,12 @@ namespace ZColin.MailPanel
                 foreach (var row in rows)
                 {
                     var m=row.Mail;
-                    if (row.Exists) db.Exec("DELETE FROM mails WHERE store=? AND entry=?",f.Store,row.Id);
-                    if (m==null) continue;
+                    if (m==null)
+                    {
+                        row.Exists=db.Exec("DELETE FROM mails WHERE store=? AND entry=? AND folder=?",f.Store,row.Id,f.Id)>0;
+                        continue;
+                    }
+                    row.Exists=db.Exec("DELETE FROM mails WHERE store=? AND entry=?",f.Store,row.Id)>0;
                     var body=(string)m["body"];
                     // Bind to the .NET Framework overload even when compiled with Mono.
                     var preview=body.Substring(0,Math.Min(body.Length,180)).TrimEnd((char[])null);
@@ -140,25 +201,13 @@ namespace ZColin.MailPanel
                         date=stamp==DateTime.MinValue?"":stamp.ToString("o"),preview=preview.Replace('\r',' ').Replace('\n',' '),
                         limited=row.Error!=null,hasImages=m["hasImages"],hasAttachments=m["hasAttachments"],importance=m["importance"]
                     });
-                    db.Exec(@"INSERT INTO mails(store,entry,folder,modified,seen,stamp,attachments,importance,summary,subject,sender,recipients,cc,body)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",f.Store,row.Id,f.Id,row.Error==null?row.Modified:-1L,f.Generation,stamp.Ticks,
+                    db.Exec(@"INSERT INTO mails(store,entry,folder,modified,stamp,attachments,importance,summary,subject,sender,recipients,cc,body)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",f.Store,row.Id,f.Id,row.Error==null?row.Modified:-1L,stamp.Ticks,
                         m["hasAttachments"],m["importance"],summary,((string)m["subject"]).ToLowerInvariant(),
                         (m["senderName"]+" "+m["senderAddress"]).ToLowerInvariant(),(m["to"]+" "+m["toAddresses"]).ToLowerInvariant(),
                         (m["cc"]+" "+m["ccAddresses"]).ToLowerInvariant(),body.ToLowerInvariant());
                 }
             });
-        }
-
-        internal static int Finish(Sqlite db, Folder f)
-        {
-            int removed=0;
-            db.Transaction(delegate {
-                if (!f.Since.HasValue)
-                    removed=db.Exec("DELETE FROM mails WHERE store=? AND folder=? AND seen<>?",f.Store,f.Id,f.Generation);
-                db.Exec(@"UPDATE folders SET watermark=?, full_at=CASE WHEN ? THEN full_at ELSE ? END WHERE store=? AND id=?",
-                    f.Generation,f.Since.HasValue,f.Generation,f.Store,f.Id);
-            });
-            return removed;
         }
 
         private static bool LongEnough(string value)

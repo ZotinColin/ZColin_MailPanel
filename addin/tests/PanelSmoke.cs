@@ -114,12 +114,19 @@ internal static partial class MailPanelTests
             Until(()=>search.Region==null && view.Region==null && search.Padding.All==0,"maximized frame");
             search.WindowState=FormWindowState.Normal;
             Until(()=>RoundedWindow(search) && RoundedWindow(view),"restored frame");
-            Script(view,"document.querySelector('#keyword').value='Sample 129';document.querySelector('#submit').click()");
+            Script(view,"{const input=document.querySelector('#keyword');"+
+                "for(const text of ['Sample 1','Sample 12','Sample 129']) {input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}))}}");
             Until(()=>Script(view,"document.querySelectorAll('.row').length===1 && document.querySelector('.topic').textContent==='Sample 129'")=="true",
-                "keyword search after initial sync");
-            Script(view,"document.querySelector('#keyword').value='';document.querySelector('#submit').click()");
+                "live search without submit");
+            ((FakeStore)app.Session.Stores[1]).Root.Entries.Remove("129");
+            Script(view,"document.querySelector('#health').click();document.querySelector('#refresh').click();"+
+                "document.querySelector('#index .dialogTitle button').click()");
+            Until(()=>Script(view,"document.querySelectorAll('.row').length===0 && document.querySelector('#total').textContent==='0 封'")=="true",
+                "removed item cleared from open search");
+            Check(sync.Status.removed==1 && sync.Status.indexed==128 && sync.Status.same==128,"deletion-only update");
+            Script(view,"document.querySelector('#keyword').value='';document.querySelector('#keyword').dispatchEvent(new Event('input',{bubbles:true}))");
             Until(()=>Script(view,"document.querySelectorAll('.row').length>2")=="true","clear keyword");
-            Console.WriteLine("Verified native corners, maximize/restore, initial sync and keyword search");
+            Console.WriteLine("Verified native corners, live search and automatic removal of deleted results");
             Script(view,"document.querySelectorAll('.row')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));"+
                 "document.querySelector('[data-action=prepareDraft]').click()");
             Until(()=>Script(view,"document.querySelector('#draft').open")=="true","row draft");

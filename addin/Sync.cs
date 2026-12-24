@@ -12,8 +12,8 @@ namespace ZColin.MailPanel
     internal sealed class SyncStatus
     {
         public string version = BuildInfo.Version, lastSync="", issue="", folder="", next="";
-        public bool ready, running;
-        public int added, updated, same, failed, done, total, indexed;
+        public bool ready, running, refresh;
+        public int added, updated, removed, same, failed, done, total, indexed;
         public object[] stores;
     }
 
@@ -134,46 +134,75 @@ namespace ZColin.MailPanel
             };
             Status.lastSync=last;
             var folders=new List<Folder>();
+            var scope=new IndexScope();
             var slice=Stopwatch.StartNew();
             bool incomplete=false;
             int completedFolders=0;
             foreach (var f in mail.Folders(message=>{
                 incomplete=true;
                 Status.issue="部分邮箱或文件夹不可用 · "+message;
-            }))
+            },scope))
             {
                 folders.Add(f);
                 if (slice.ElapsedMilliseconds>25) {yield return null;slice.Restart();}
             }
-            if (folders.Count==0) throw new InvalidOperationException("当前配置中没有可用的邮件文件夹");
             Status.total=folders.Count;
             Status.stores=folders.GroupBy(f=>f.Store).Select(g=>(object)new { id=g.Key,name=g.First().Name }).ToArray();
-            int count=0;
-            yield return delegate {MailIndex.Activate(db,folders);count=MailIndex.Count(db);};
+            int count=0, removed=0;
+            yield return delegate {removed=MailIndex.Activate(db,folders,scope);count=MailIndex.Count(db);};
+            Status.removed=removed;
+            Status.refresh=Status.ready && count!=Status.indexed;
             Status.indexed=count;
+            if (folders.Count==0) throw new InvalidOperationException("当前配置中没有可用的邮件文件夹");
             Status.ready=Status.ready || last!="";
+
+            // Inventory all stores first. An archive may be enumerated before the original mailbox.
+            var queued=new List<Folder>();
             foreach (Folder f in folders)
             {
-                Status.folder=f.Path;
-                f.Generation=DateTime.UtcNow.Ticks;
-                using (var steps=ReadFolder(f).GetEnumerator())
+                Status.folder="核对 · "+f.Path;
+                bool done=false, changed=false, first=true;
+                yield return delegate {MailIndex.BeginFolder(db,f);};
+                while (!done)
                 {
-                    while (true)
+                    List<IndexRow> page;
+                    try
                     {
-                        bool hasMore;
-                        try { hasMore=steps.MoveNext(); }
-                        catch (Exception error)
-                        {
-                            incomplete=true;
-                            Status.issue="文件夹未完成 · "+f.Path+" · "+error.Message;
-                            mail.EndIndex();
-                            break;
-                        }
-                        if (!hasMore) {completedFolders++;break;}
-                        yield return steps.Current;
+                        if (first) { mail.BeginIndex(f);first=false; }
+                        page=mail.Page(out done);
                     }
+                    catch (Exception error)
+                    {
+                        incomplete=true;
+                        Status.issue="文件夹未完成 · "+f.Path+" · "+error.Message;
+                        mail.EndIndex();
+                        break;
+                    }
+                    int same=0;
+                    yield return delegate {same=MailIndex.Queue(db,f,page);};
+                    Status.same+=same;
+                    if (same!=page.Count) changed=true;
                 }
+                if (!done)
+                {
+                    // Keep the cache for a retry, but do not offer an unverified folder in results.
+                    yield return delegate {db.Exec("UPDATE folders SET active=0 WHERE store=? AND id=?",f.Store,f.Id);};
+                    Status.refresh=true;
+                    Status.done++;
+                    continue;
+                }
+                yield return delegate {removed=MailIndex.Finish(db,f);};
+                Status.removed+=removed;
+                Status.indexed-=removed;
+                if (changed) queued.Add(f);
+                else {Status.done++;completedFolders++;}
+            }
+            foreach (var f in queued)
+            {
+                Status.folder="读取 · "+f.Path;
+                foreach (var step in ReadChanges(f)) yield return step;
                 Status.done++;
+                completedFolders++;
             }
             string completed=DateTime.UtcNow.ToString("o");
             yield return delegate {
@@ -185,26 +214,20 @@ namespace ZColin.MailPanel
             if (completedFolders>0) Status.ready=true;
         }
 
-        private IEnumerable<Action> ReadFolder(Folder folder)
+        private IEnumerable<Action> ReadChanges(Folder folder)
         {
-            mail.BeginIndex(folder,folder.Since);
-            int failures=Status.failed;
-            bool done=false;
-            while (!done)
+            string after="";
+            while (true)
             {
-                var page=mail.Page(out done,message=>{
-                    Status.failed++;
-                    if (Status.issue=="") Status.issue="部分邮件列表信息无法读取 · "+message;
-                });
-                List<IndexRow> changed=null;
-                yield return delegate { changed=MailIndex.Changed(db,folder,page); };
-                Status.same+=page.Count-changed.Count;
+                List<IndexRow> rows=null;
+                yield return delegate {rows=MailIndex.Pending(db,folder,after);};
+                if (rows.Count==0) yield break;
                 int offset=0;
-                while (offset<changed.Count)
+                while (offset<rows.Count)
                 {
                     int processed;
-                    mail.ReadChanged(folder.Store,changed,offset,out processed);
-                    var batch=changed.GetRange(offset,processed);
+                    mail.ReadChanged(folder,rows,offset,out processed);
+                    var batch=rows.GetRange(offset,processed);
                     yield return delegate { MailIndex.Write(db,folder,batch); };
                     foreach (var row in batch)
                     {
@@ -213,18 +236,18 @@ namespace ZColin.MailPanel
                             Status.failed++;
                             if (Status.issue=="") Status.issue="有邮件未能读取，将在下一轮重试。"+row.Error;
                         }
+                        if (row.Mail==null)
+                        {
+                            if (row.Exists) { Status.removed++;Status.indexed--; }
+                        }
                         else if (row.Exists) Status.updated++;
                         else {Status.indexed++;Status.added++;}
                         row.Mail=null;
                     }
                     offset+=processed;
                 }
-            }
-            if (Status.failed==failures)
-            {
-                int removed=0;
-                yield return delegate { removed=MailIndex.Finish(db,folder); };
-                Status.indexed-=removed;
+                if (rows.Count<128) yield break;
+                after=rows[rows.Count-1].Id;
             }
         }
     }
