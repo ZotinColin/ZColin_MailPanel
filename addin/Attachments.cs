@@ -24,7 +24,7 @@ namespace ZColin.MailPanel
     internal static class Attachments
     {
         private static readonly HashSet<string> Formats=new HashSet<string>(
-            ".pdf .docx .xlsx .pptx .jpg .jpeg .png .gif .bmp .webp .txt .csv .msg .eml".Split(' '),StringComparer.OrdinalIgnoreCase);
+            ".pdf .docx .xlsx .pptx .jpg .jpeg .png .gif .bmp .webp .txt .csv .msg .eml".Split(new[]{' '}),StringComparer.OrdinalIgnoreCase);
         private static readonly string Cache=Path.Combine(Sync.Root,"Attachments");
 
         internal static bool CanOpen(string name)
@@ -183,7 +183,7 @@ namespace ZColin.MailPanel
             dynamic properties = part.PropertyAccessor;
             string contentId = Text(() => properties.GetProperty(Mapi + "0x3712001F")).Trim(' ', '<', '>');
             if (contentId.Length == 0) return 0;
-            string type = Text(() => properties.GetProperty(Mapi + "0x370E001F")).Split(';')[0].Trim().ToLowerInvariant();
+            string type = Text(() => properties.GetProperty(Mapi + "0x370E001F")).Split(new[]{';'},2)[0].Trim().ToLowerInvariant();
             if (type == "") type = ImageType(name);
             if (type == "image/jpg") type = "image/jpeg";
             if (!ImageTypes.ContainsValue(type)) return 0;

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System;
 
 [assembly: ComVisible(false)]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("MailPanel.Tests")]
 
 namespace ZColin.MailPanel
 {

@@ -197,9 +197,10 @@ public sealed class FakeAddress
 {
     public static int Lookups;
     public string Type { get { return "EX"; } }
+    public string PrimarySmtpAddress { get { return "reader@example.invalid"; } }
     public object GetExchangeUser()
     {
         Lookups++;
-        return new { PrimarySmtpAddress = "reader@example.invalid" };
+        return this;
     }
 }

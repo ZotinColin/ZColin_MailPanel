@@ -125,7 +125,8 @@ namespace ZColin.MailPanel
                     if (row.Exists) db.Exec("DELETE FROM mails WHERE store=? AND entry=?",f.Store,row.Id);
                     if (m==null) continue;
                     var body=(string)m["body"];
-                    var preview=body.Substring(0,Math.Min(body.Length,180)).TrimEnd();
+                    // Bind to the .NET Framework overload even when compiled with Mono.
+                    var preview=body.Substring(0,Math.Min(body.Length,180)).TrimEnd((char[])null);
                     if (preview.Length!=0 && char.IsHighSurrogate(preview[preview.Length-1])) preview=preview.Substring(0,preview.Length-1);
                     DateTime stamp=DateTime.MinValue;
                     foreach (string name in new[]{"receivedAt","sentAt","createdAt"})

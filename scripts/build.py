@@ -71,30 +71,35 @@ else:
 
 compiler.extend(['-nologo', '-optimize+', '-langversion:5', '-platform:anycpu', '-r:System.Windows.Forms.dll'])
 references = ['-r:Microsoft.CSharp.dll', '-r:System.Drawing.dll', '-r:System.Web.Extensions.dll',
-              '-r:System.Xml.Linq.dll', '-resource:' + str(Path('build/panel.html')) + ',panel.html']
+              '-r:System.Xml.Linq.dll']
 references.extend('-r:' + str(f) for f in sorted(payload.glob('Microsoft.Web.WebView2.*.dll')))
 sources = sorted(Path('addin').glob('*.cs'))
 dll = payload / 'ZColin.MailPanel.dll'
-run(*compiler, '-target:library', '-out:' + str(dll), *references, *sources)
+resource = '-resource:' + str(Path('build/panel.html')) + ',panel.html'
+run(*compiler, '-target:library', '-out:' + str(dll), resource, *references, *sources)
 maintenance = Path('setup/Maintenance.cs')
 run(*compiler, '-target:winexe', '-out:' + str(Path('build/Maintenance.exe')), maintenance, Path('addin/BuildInfo.cs'))
 tests = Path('build/MailPanel.Tests.exe')
-run(*compiler, '-target:exe', '-main:MailPanelTests', '-out:' + str(tests),
-    *(['-define:PORTABLE'] if not windows else []), *references, *sources, maintenance, *sorted(Path('addin/tests').glob('*.cs')))
+test_dll = tests.parent / dll.name
 for lib in payload.glob('Microsoft.Web.WebView2.*.dll'):
     shutil.copy2(lib, tests.parent)
 if windows:
+    shutil.copy2(dll, test_dll)
     arch = 'x64' if 'ProgramFiles(x86)' in os.environ else 'x86'
     for native in ('MailPanelSQLite.dll', 'WebView2Loader.dll'):
         shutil.copy2(payload / arch / native, tests.parent)
 else:
+    # Local Linux tests need system SQLite. Only Windows builds are used for releases.
+    run(*compiler, '-target:library', '-define:PORTABLE', '-out:' + str(test_dll), resource, *references, *sources)
     os.environ['HOME'] = str((ROOT / 'build/test-home').resolve())
     Path(os.environ['HOME']).mkdir(exist_ok=True)
+run(*compiler, '-target:exe', '-main:MailPanelTests', '-out:' + str(tests),
+    '-r:' + str(test_dll), *references, maintenance, *sorted(Path('addin/tests').glob('*.cs')))
 run(*runner, tests, dll)
 if '--test-only' in sys.argv:
     sys.exit(0)
-run(makensis, ('/V2' if windows else '-V2'), 'setup/MailPanel.nsi')
+run(makensis, '-V2', '-INPUTCHARSET', 'UTF8', Path('setup/MailPanel.nsi'))
 artifact = Path(f'dist/MailPanel-{version["app"]}-Setup.exe')
 digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
 print(artifact, artifact.stat().st_size, 'bytes', digest)
-(artifact.parent / (artifact.name + '.sha256')).write_text(f'{digest}  {artifact.name}\n', encoding='ascii')
+(artifact.parent / (artifact.name + '.sha256')).write_bytes(f'{digest}  {artifact.name}\n'.encode('ascii'))

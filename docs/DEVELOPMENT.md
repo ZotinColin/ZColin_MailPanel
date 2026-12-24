@@ -9,4 +9,4 @@
 
 Linux 上可运行 `MAILPANEL_STA_TEST=1 xvfb-run -a python3 scripts/build.py` 追加模拟宿主消息循环测试。Windows 上安装 WebView2 运行时后，在 PowerShell 设置 `$env:MAILPANEL_WEBVIEW_TEST="1"`，运行 `python scripts/build.py --test-only` 可验证两个面板的加载、画面和草稿交互，无须安装 Outlook。自动化覆盖范围和待验证项见 [验收清单](WINDOWS_ACCEPTANCE.md)。
 
-推送与应用版本一致的 `vX.Y.Z` 标签后，GitHub Actions 会重新构建和测试，并将安装包与同名 `.sha256` 校验文件发布到 GitHub Releases。
+推送与应用版本一致的 `vX.Y.Z` 标签后，GitHub Actions 在 Windows 上使用 .NET Framework 编译器构建。测试程序直接引用待打包的 DLL，使用模拟邮箱验证同步、检索、草稿与实际 WebView2 窗口。打包后解压核对 DLL 和许可证，再将安装包与同名 `.sha256` 发布到 GitHub Releases。Linux 下的构建仅供开发验证。

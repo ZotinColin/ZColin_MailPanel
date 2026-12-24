@@ -3,8 +3,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -12,6 +12,27 @@ using ZColin.MailPanel;
 
 internal static partial class MailPanelTests
 {
+    [DllImport("user32.dll")]
+    private static extern int GetWindowRgn(IntPtr window,IntPtr region);
+
+    private static bool RoundedWindow(Control control)
+    {
+        using (var graphics=control.CreateGraphics())
+        using (var buffer=new Region())
+        {
+            var native=buffer.GetHrgn(graphics);
+            try
+            {
+                if (GetWindowRgn(control.Handle,native)==0) return false;
+                int x=control.Width-1,y=control.Height-1;
+                using (var clip=Region.FromHrgn(native))
+                    return !clip.IsVisible(0,0) && !clip.IsVisible(x,0) && !clip.IsVisible(x,y) &&
+                        !clip.IsVisible(0,y) && clip.IsVisible(x/2,1) && clip.IsVisible(x-1,y/2);
+            }
+            finally { buffer.ReleaseHrgn(native); }
+        }
+    }
+
     // Pump the same STA that owns the real Windows control, with synthetic messages only.
     private static void Until(Func<bool> ready,string step)
     {
@@ -44,6 +65,7 @@ internal static partial class MailPanelTests
         var view=panel.Controls.OfType<WebView2>().Single();
         Check(view.Visible && view.CoreWebView2.Source==PanelWindow.PageUrl,"local UI document");
         Check(panel.FormBorderStyle==FormBorderStyle.None,"custom frame");
+        Check(RoundedWindow(panel) && RoundedWindow(view),kind+" native window and WebView corner clipping");
         Console.WriteLine("WebView2 "+view.CoreWebView2.Environment.BrowserVersionString+" "+kind+" connected");
         return view;
     }
@@ -84,6 +106,17 @@ internal static partial class MailPanelTests
             WebView2 view=ShowPanel(search,"search");
             Until(()=>Script(view,"document.querySelectorAll('.row').length>2 && !document.querySelector('#details').hidden")=="true","search results");
             CheckFrame(view,"search");
+            search.Width-=60;
+            Check(RoundedWindow(search) && RoundedWindow(view),"resize clips both windows");
+            search.WindowState=FormWindowState.Maximized;
+            Until(()=>search.Region==null && view.Region==null && search.Padding.All==0,"maximized frame");
+            search.WindowState=FormWindowState.Normal;
+            Until(()=>RoundedWindow(search) && RoundedWindow(view),"restored frame");
+            Script(view,"document.querySelector('#keyword').value='Sample 129';document.querySelector('#submit').click()");
+            Until(()=>Script(view,"document.querySelectorAll('.row').length===1 && document.querySelector('.topic').textContent==='Sample 129'")=="true",
+                "keyword search after initial sync");
+            Script(view,"document.querySelector('#keyword').value='';document.querySelector('#submit').click()");
+            Until(()=>Script(view,"document.querySelectorAll('.row').length>2")=="true","clear keyword");
             Script(view,"document.querySelectorAll('.row')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));"+
                 "document.querySelector('[data-action=prepareDraft]').click()");
             Until(()=>Script(view,"document.querySelector('#draft').open")=="true","row draft");

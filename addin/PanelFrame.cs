@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -12,7 +13,8 @@ namespace ZColin.MailPanel
         private const int NcCalcSize=0x83, NcHitTest=0x84, GetMinMaxInfo=0x24, NcLeftDown=0xA1;
         private const int Caption=2;
         private readonly bool resizable;
-        private int edge;
+        private const int DpiChanged=0x02e0;
+        private int edge, radius, dpi=96;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Limits { public Point reserved, size, position, minimum, maximum; }
@@ -52,17 +54,55 @@ namespace ZColin.MailPanel
             UpdateEdge();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            using (var graphics=CreateGraphics()) dpi=(int)Math.Round(graphics.DpiX);
+            UpdateEdge();
+        }
+
+        protected override void OnControlAdded(ControlEventArgs e)
+        {
+            base.OnControlAdded(e);
+            // The loading cover and the WebView are both docked to the client area.
+            e.Control.Region=Rounded(DisplayRectangle.Size,radius-edge);
+        }
+
         private void UpdateEdge()
         {
-            edge=WindowState==FormWindowState.Maximized?0:resizable?4:1;
+            if (WindowState==FormWindowState.Minimized) return;
+            bool full=WindowState==FormWindowState.Maximized;
+            edge=full?0:resizable?(4*dpi+48)/96:1;
+            radius=full?0:(10*dpi+48)/96;
             Padding=new Padding(edge);
+            if (!IsHandleCreated) return;
+            Region=Rounded(Size,radius);
+            foreach (Control child in Controls) child.Region=Rounded(DisplayRectangle.Size,radius-edge);
+        }
+
+        // Clip both HWNDs so the inset around the WebView follows the outer curve.
+        internal static Region Rounded(Size size,int radius)
+        {
+            int w=size.Width,h=size.Height;
+            int d=Math.Min(2*radius,Math.Min(w,h));
+            if (d<=0) return null;
+            using (var path=new GraphicsPath())
+            {
+                path.AddArc(0,0,d,d,180,90);
+                path.AddArc(w-d,0,d,d,270,90);
+                path.AddArc(w-d,h-d,d,d,0,90);
+                path.AddArc(0,h-d,d,d,90,90);
+                path.CloseFigure();
+                return new Region(path);
+            }
         }
 
         internal static int BorderAt(Point p,Size size,int width)
         {
             bool left=p.X<width, right=p.X>=size.Width-width;
-            if (p.Y<width) return left?13:right?14:12;
-            if (p.Y>=size.Height-width) return left?16:right?17:15;
+            int grip=width*3;
+            if (p.Y<width || ((left||right) && p.Y<grip)) return p.X<grip?13:p.X>=size.Width-grip?14:12;
+            if (p.Y>=size.Height-width || ((left||right) && p.Y>=size.Height-grip)) return p.X<grip?16:p.X>=size.Width-grip?17:15;
             return left?10:right?11:1;
         }
 
@@ -76,6 +116,11 @@ namespace ZColin.MailPanel
                 return;
             }
             base.WndProc(ref m);
+            if (m.Msg==DpiChanged)
+            {
+                dpi=(int)(m.WParam.ToInt64()&0xffff);
+                UpdateEdge();
+            }
             if (m.Msg==GetMinMaxInfo && resizable)
             {
                 var monitor=Screen.FromHandle(m.HWnd);

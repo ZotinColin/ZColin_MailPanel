@@ -34,6 +34,12 @@ internal static partial class MailPanelTests
         {
             string dll=Path.GetFullPath(args[0]);
             Check(AssemblyName.GetAssemblyName(dll).Version.ToString()==BuildInfo.Addin+".0","assembly version");
+            if (Environment.OSVersion.Platform==PlatformID.Win32NT)
+            {
+                Check(File.ReadAllBytes(dll).SequenceEqual(File.ReadAllBytes(typeof(Connect).Assembly.Location)),
+                    "tests must run against the installer DLL");
+                Console.WriteLine("Testing package DLL "+typeof(Connect).Assembly.FullName);
+            }
             Ribbon();
             Reading(temp);
             Draft();
@@ -61,13 +67,18 @@ internal static partial class MailPanelTests
         Check(addin.GetCustomUI("Microsoft.Outlook.Contact")=="","unrelated contexts");
         Check(typeof(Connect).GUID==new Guid(Maintenance.Clsid),"CLSID matches");
         var area=new System.Drawing.Size(800,600);
-        Check(PanelFrame.BorderAt(new System.Drawing.Point(0,0),area,4)==13 &&
-            PanelFrame.BorderAt(new System.Drawing.Point(799,599),area,4)==17 &&
+        Check(PanelFrame.BorderAt(new System.Drawing.Point(3,10),area,4)==13 &&
+            PanelFrame.BorderAt(new System.Drawing.Point(789,597),area,4)==17 &&
             PanelFrame.BorderAt(new System.Drawing.Point(200,200),area,4)==1,"frame resize edges");
+        foreach (var radius in new[] {10,15,20})
+        using (var frame=PanelFrame.Rounded(area,radius))
+            Check(!frame.IsVisible(0,0) && !frame.IsVisible(799,0) && !frame.IsVisible(799,599) &&
+                !frame.IsVisible(0,599) && frame.IsVisible(radius,1) && frame.IsVisible(400,300),"rounded frame");
+        Check(PanelFrame.Rounded(area,0)==null,"maximized window fills work area");
         var lifecycle=typeof(Connect).GetInterfaceMap(typeof(IDTExtensibility2));
         Check(lifecycle.TargetMethods.Select(m=>m.Name).SequenceEqual(new[]{
             "OnConnection","OnDisconnection","OnAddInsUpdate","OnStartupComplete","OnBeginShutdown"}),"Office lifecycle order");
-        using (var reader=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("panel.html")))
+        using (var reader=new StreamReader(typeof(Connect).Assembly.GetManifestResourceStream("panel.html")))
         {
             string html=reader.ReadToEnd();
             Check(!html.Contains("previewItems") && html.Contains("BY ZotinColin") && html.Contains("sandbox="),"production resources");
@@ -105,7 +116,7 @@ internal static partial class MailPanelTests
         foreach (var part in new[]{picture,denied})
         {
             part.PropertyAccessor.Values["http://schemas.microsoft.com/mapi/proptag/0x3712001F"]="<photo>";
-            part.PropertyAccessor.Values["http://schemas.microsoft.com/mapi/proptag/0x370E001F"]="image/png";
+            part.PropertyAccessor.Values["http://schemas.microsoft.com/mapi/proptag/0x370E001F"]="image/png; name=photo.png";
         }
         m.Attachments=new FakeCollection(denied,picture,new FakeAttachment());
         m.Html="<p>示例<img src='cid:photo'></p>";
@@ -175,7 +186,8 @@ internal static partial class MailPanelTests
         var mail=new OutlookMail(app);
         var f=mail.Folders().Single();
         var date=new DateTime(2026,12,24,16,0,0,DateTimeKind.Local);
-        app.Session.Factory=id=>new FakeMail {Subject=id=="b"?"只读邮件":"周末活动 "+id,Body="大写 ABC_100% \"q\" 😀a",ReceivedTime=date,
+        const string body="大写 ABC_100% \"q\" 😀a";
+        app.Session.Factory=id=>new FakeMail {Subject=id=="b"?"只读邮件":"周末活动 "+id,Body=body+" \t\r\n\u3000",ReceivedTime=date,
             BodyUnreadable=id=="b",HtmlUnsupported=id=="b",PropertyAccessorUnsupported=id=="b"};
         var rows=new[]{"a","b","c"}.Select(id=>new IndexRow {Id=id,Modified=23}).ToList();
         Func<Query,Results> find=q=>MailIndex.Search(path,q,CancellationToken.None);
@@ -200,6 +212,8 @@ internal static partial class MailPanelTests
             Check((string)extra[0].Mail["ccAddresses"]=="reader@example.invalid" &&
                 (string)extra[0].Mail["toAddresses"]=="","directory fallback and BCC omission");
             MailIndex.Write(db,f,rows);
+            Check((string)find(new Query{subject="周末活动 a"}).items.Single()["preview"]==body,
+                "search returns an indexed preview without trailing Unicode whitespace");
             Check(MailIndex.Count(db)==3 && (bool)find(new Query{subject="只读"}).items.Single()["limited"],"header fallback searchable");
             Check(find(new Query{keyword="周末活动",sender="OWNER@example",recipients="to@example.invalid",folder="archive",body="ABC_100%",
                 dateFrom="2026-12-24",dateTo="2026-12-24",hasAttachments="yes",importance="high"}).items.Count==2,"FTS and literal combined matching");

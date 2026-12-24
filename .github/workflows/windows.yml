@@ -23,21 +23,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 检查 WebView2 运行时
+      - name: 编译并验证安装包、邮件索引与 WebView2 窗口
         shell: pwsh
-        run: |
-          $runtime = 'Microsoft\EdgeWebView\Application\*\msedgewebview2.exe'
-          if (!(Test-Path (Join-Path ${env:ProgramFiles(x86)} $runtime))) {
-            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
-            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
-            $signature = Get-AuthenticodeSignature $installer
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
-              throw 'WebView2 installer signature failed'
-            }
-            Start-Process -FilePath $installer -ArgumentList '/silent','/install' -Wait
-          }
-
-      - name: 在真实 WebView2 中验证检索、预览和草稿窗口
-        env:
-          MAILPANEL_WEBVIEW_TEST: '1'
-        run: python scripts/build.py --test-only
+        run: ./scripts/ci-windows.ps1
